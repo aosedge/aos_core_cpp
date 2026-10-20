@@ -20,6 +20,7 @@
 #include <core/sm/tests/mocks/resourcemanagermock.hpp>
 
 #include <sm/launcher/runtimes/container/container.hpp>
+#include <sm/tests/mocks/systemdconnmock.hpp>
 
 #include "mocks/containerrunnermock.hpp"
 #include "mocks/filesystemmock.hpp"
@@ -194,7 +195,8 @@ private:
     std::shared_ptr<RunnerItf>          CreateRunner() override { return mRunner; }
     std::shared_ptr<FileSystemItf>      CreateFileSystem() override { return mFileSystem; }
     std::shared_ptr<MonitoringItf>      CreateMonitoring() override { return mMonitoring; }
-    std::shared_ptr<ContainerRunnerItf> CreateContainerRunner(const ContainerConfig&) override
+    std::shared_ptr<ContainerRunnerItf> CreateContainerRunner(
+        const ContainerConfig&, sm::utils::SystemdConnItf&) override
     {
         return mContainerRunner;
     }
@@ -241,7 +243,7 @@ protected:
 
         auto err = mRuntime.Init(config, mCurrentNodeInfoProviderMock, mItemInfoProviderMock, mNetworkManagerMock,
             mPermHandlerMock, mResourceInfoProviderMock, mOCISpecMock, mInstanceStatusReceiverMock,
-            mInstanceIDProviderMock);
+            mInstanceIDProviderMock, mSystemdConnMock);
         ASSERT_TRUE(err.IsNone()) << "Failed to init runtime: " << tests::utils::ErrorToStr(err);
 
         err = mRuntime.Start();
@@ -265,6 +267,7 @@ protected:
     NiceMock<InstanceStatusReceiverMock>                 mInstanceStatusReceiverMock;
     RunStatusReceiverItf*                                mRunStatusReceiver {};
     NiceMock<launcher::InstanceIDProviderMock>           mInstanceIDProviderMock;
+    NiceMock<sm::utils::SystemdConnMock>                 mSystemdConnMock;
 };
 
 /***********************************************************************************************************************
@@ -495,6 +498,52 @@ TEST_F(ContainerRuntimeTest, UpdateInstanceStatus)
 
     mRunStatusReceiver->UpdateRunStatus(
         std::vector<RunStatus> {RunStatus {instanceID, InstanceStateEnum::eFailed, ErrorEnum::eFailed}});
+}
+
+TEST_F(ContainerRuntimeTest, UpdateInstanceStatusOnRunErrorChange)
+{
+    InstanceInfo instance;
+
+    instance.mItemID    = "item0";
+    instance.mSubjectID = "subject0";
+    instance.mInstance  = 0;
+
+    auto instanceID = CreateInstanceID(static_cast<const InstanceIdent&>(instance));
+    auto status     = std::make_unique<InstanceStatus>();
+
+    EXPECT_CALL(*mRuntime.mRunner, StartInstance(instanceID, _))
+        .WillOnce(Return(RunStatus {"", InstanceStateEnum::eActive, ErrorEnum::eNone}));
+
+    auto err = mRuntime.StartInstance(instance, *status);
+    ASSERT_TRUE(err.IsNone()) << "Failed to start instance: " << tests::utils::ErrorToStr(err);
+
+    // The run error changes from the exit code to the OOM kill while the instance stays failed: both are reported,
+    // while repeating the same run status isn't.
+
+    std::vector<std::string> errorMessages;
+
+    EXPECT_CALL(mInstanceStatusReceiverMock, OnInstancesStatusesReceived(_))
+        .Times(2)
+        .WillRepeatedly(Invoke([&errorMessages](const Array<InstanceStatus>& statuses) -> Error {
+            EXPECT_EQ(statuses.Size(), 1);
+
+            if (!statuses.IsEmpty()) {
+                errorMessages.emplace_back(statuses[0].mError.Message());
+            }
+
+            return ErrorEnum::eNone;
+        }));
+
+    const auto exitedStatus = RunStatus {
+        instanceID, InstanceStateEnum::eFailed, Error(ErrorEnum::eFailed, 1, "container exited with code 1")};
+    const auto oomStatus
+        = RunStatus {instanceID, InstanceStateEnum::eFailed, Error(ErrorEnum::eFailed, 137, "container killed by OOM")};
+
+    mRunStatusReceiver->UpdateRunStatus(std::vector<RunStatus> {exitedStatus});
+    mRunStatusReceiver->UpdateRunStatus(std::vector<RunStatus> {oomStatus});
+    mRunStatusReceiver->UpdateRunStatus(std::vector<RunStatus> {oomStatus});
+
+    EXPECT_EQ(errorMessages, std::vector<std::string>({"container exited with code 1", "container killed by OOM"}));
 }
 
 TEST_F(ContainerRuntimeTest, UpdateRunStatusReleasesLockBeforeCallback)

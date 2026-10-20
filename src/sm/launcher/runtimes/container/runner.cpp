@@ -5,6 +5,7 @@
  */
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 
 #include <core/common/tools/logger.hpp>
@@ -16,6 +17,37 @@ namespace aos::sm::launcher {
 /***********************************************************************************************************************
  * Statics
  **********************************************************************************************************************/
+
+namespace {
+
+Error GetContainerError(const ContainerStatus& status)
+{
+    if (status.mState == InstanceStateEnum::eActive) {
+        return ErrorEnum::eNone;
+    }
+
+    // The exit code is passed as the error code, so it's reported to the cloud.
+    const auto exitCode = status.mExitCode.HasValue() ? *status.mExitCode : 0;
+
+    if (status.mOOMKilled) {
+        return Error(ErrorEnum::eFailed, exitCode, "container killed by OOM");
+    }
+
+    if (exitCode != 0) {
+        return Error(ErrorEnum::eFailed, exitCode, ("container exited with code " + std::to_string(exitCode)).c_str());
+    }
+
+    return ErrorEnum::eNone;
+}
+
+// Error::operator== compares the error enum only, while all container errors are eFailed: compare messages too, so
+// a change of the failure reason, e.g. from an exit code to an OOM kill, is reported.
+bool IsSameError(const Error& lhs, const Error& rhs)
+{
+    return lhs == rhs && std::strcmp(lhs.Message(), rhs.Message()) == 0;
+}
+
+} // namespace
 
 /***********************************************************************************************************************
  * Public
@@ -70,7 +102,7 @@ RunStatus Runner::GetInstanceStatus(const std::string& instanceID)
         return {instanceID, InstanceStateEnum::eFailed, err};
     }
 
-    return {instanceID, status.mState, ErrorEnum::eNone};
+    return {instanceID, status.mState, GetContainerError(status)};
 }
 
 RunStatus Runner::StartInstance(const std::string& instanceID, const RunParameters& params)
@@ -174,18 +206,21 @@ bool Runner::SyncStates()
         auto& storedData = stored.second;
 
         InstanceState newState = InstanceStateEnum::eFailed;
+        Error         newError;
 
         if (currentIt != currentStates.end()) {
             newState = currentIt->mState;
+            newError = GetContainerError(*currentIt);
         } else {
             LOG_WRN() << "Unknown container" << Log::Field("id", stored.first.c_str());
         }
 
-        if (newState != storedData.mRunState) {
+        if (newState != storedData.mRunState || !IsSameError(newError, storedData.mRunError)) {
             stateChanged = true;
         }
 
         storedData.mRunState = newState;
+        storedData.mRunError = newError;
 
         if (newState == InstanceStateEnum::eActive || storedData.mExceedsBurstLimit) {
             storedData.mNextRestartAt.reset();
@@ -276,7 +311,7 @@ std::vector<RunStatus>& Runner::GetRunningInstances() const
 
     (void)std::transform(mRunningContainers.begin(), mRunningContainers.end(), std::back_inserter(mRunningInstances),
         [](const auto& unit) {
-            return RunStatus {unit.first, unit.second.mRunState, {}};
+            return RunStatus {unit.first, unit.second.mRunState, unit.second.mRunError};
         });
 
     return mRunningInstances;
@@ -308,15 +343,18 @@ RetWithError<InstanceState> Runner::InitContainerState(const std::string& instan
         return {InstanceStateEnum::eFailed, AOS_ERROR_WRAP(Error(err, "failed to get container status"))};
     }
 
+    const auto runError = GetContainerError(status);
+
     {
         std::unique_lock lock {mMutex};
 
         auto& runningUnit     = mRunningContainers[instanceID];
         runningUnit.mRunState = status.mState;
+        runningUnit.mRunError = runError;
         runningUnit.mParams   = params;
     }
 
-    return status.mState;
+    return {status.mState, runError};
 }
 
 void Runner::RestartInstances()

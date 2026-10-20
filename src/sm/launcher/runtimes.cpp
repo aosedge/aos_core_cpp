@@ -45,7 +45,7 @@ Error Runtimes::Init(const Config&                              config,
             auto runtime = std::make_unique<ContainerRuntime>();
 
             if (auto err = runtime->Init(runtimeConfig, currentNodeInfoProvider, itemInfoProvider, networkManager,
-                    permHandler, resourceInfoProvider, ociSpec, statusReceiver, instanceIDProvider);
+                    permHandler, resourceInfoProvider, ociSpec, statusReceiver, instanceIDProvider, systemdConn);
                 !err.IsNone()) {
                 return AOS_ERROR_WRAP(err);
             }
