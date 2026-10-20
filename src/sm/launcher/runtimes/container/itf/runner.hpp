@@ -7,6 +7,7 @@
 #ifndef AOS_SM_LAUNCHER_RUNTIMES_CONTAINER_ITF_RUNNER_HPP_
 #define AOS_SM_LAUNCHER_RUNTIMES_CONTAINER_ITF_RUNNER_HPP_
 
+#include <cstring>
 #include <string>
 
 #include <core/common/types/instance.hpp>
@@ -32,7 +33,10 @@ struct RunStatus {
      */
     friend bool operator==(const RunStatus& lhs, const RunStatus& rhs)
     {
-        return lhs.mInstanceID == rhs.mInstanceID && lhs.mState == rhs.mState && lhs.mError == rhs.mError;
+        // Error::operator== compares the error enum only: compare messages too, so a change of the failure reason,
+        // e.g. from an exit code to an OOM kill, isn't lost.
+        return lhs.mInstanceID == rhs.mInstanceID && lhs.mState == rhs.mState && lhs.mError == rhs.mError
+            && std::strcmp(lhs.mError.Message(), rhs.mError.Message()) == 0;
     }
 
     /**

@@ -41,7 +41,7 @@ Error ContainerRuntime::Init(const RuntimeConfig& config,
     common::imagemanager::ItemInfoProviderItf& itemInfoProvider, networkmanager::NetworkManagerItf& networkManager,
     iamclient::PermHandlerItf& permHandler, resourcemanager::ResourceInfoProviderItf& resourceInfoProvider,
     oci::OCISpecItf& ociSpec, InstanceStatusReceiverItf& instanceStatusReceiver,
-    launcher::InstanceIDProviderItf& instanceIDProvider)
+    launcher::InstanceIDProviderItf& instanceIDProvider, sm::utils::SystemdConnItf& systemdConn)
 {
     try {
         LOG_DBG() << "Init runtime" << Log::Field("type", config.mType.c_str());
@@ -68,7 +68,7 @@ Error ContainerRuntime::Init(const RuntimeConfig& config,
         mRunner          = CreateRunner();
         mFileSystem      = CreateFileSystem();
         mMonitoring      = CreateMonitoring();
-        mContainerRunner = CreateContainerRunner(mConfig);
+        mContainerRunner = CreateContainerRunner(mConfig, systemdConn);
 
         mItemInfoProvider       = &itemInfoProvider;
         mNetworkManager         = &networkManager;
@@ -373,11 +373,12 @@ std::shared_ptr<MonitoringItf> ContainerRuntime::CreateMonitoring()
     return std::make_shared<Monitoring>();
 }
 
-std::shared_ptr<ContainerRunnerItf> ContainerRuntime::CreateContainerRunner(const ContainerConfig& config)
+std::shared_ptr<ContainerRunnerItf> ContainerRuntime::CreateContainerRunner(
+    const ContainerConfig& config, sm::utils::SystemdConnItf& systemdConn)
 {
     auto pm = std::make_shared<CRunRunner>();
 
-    auto err = pm->Init(config.mRuntimeDir, config.mCRunStateRoot, config.mCRunExecutable);
+    auto err = pm->Init(config, systemdConn);
     AOS_ERROR_CHECK_AND_THROW(err);
 
     return pm;

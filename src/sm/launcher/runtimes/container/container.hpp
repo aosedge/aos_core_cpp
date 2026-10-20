@@ -19,6 +19,7 @@
 #include <common/utils/utils.hpp>
 #include <sm/launcher/runtimes/config.hpp>
 #include <sm/logprovider/itf/instanceidprovider.hpp>
+#include <sm/utils/itf/systemdconn.hpp>
 
 #include "instance.hpp"
 
@@ -46,13 +47,14 @@ public:
      * @param ociSpec OCI spec interface.
      * @param instanceStatusReceiver instance status receiver.
      * @param instanceIDProvider instance ID provider.
+     * @param systemdConn systemd connection.
      * @return Error.
      */
     Error Init(const RuntimeConfig& config, const aos::iamclient::CurrentNodeInfoProviderItf& currentNodeInfoProvider,
         common::imagemanager::ItemInfoProviderItf& itemInfoProvider, networkmanager::NetworkManagerItf& networkManager,
         aos::iamclient::PermHandlerItf& permHandler, resourcemanager::ResourceInfoProviderItf& resourceInfoProvider,
         oci::OCISpecItf& ociSpec, InstanceStatusReceiverItf& instanceStatusReceiver,
-        launcher::InstanceIDProviderItf& instanceIDProvider);
+        launcher::InstanceIDProviderItf& instanceIDProvider, sm::utils::SystemdConnItf& systemdConn);
 
     /**
      * Starts runtime.
@@ -136,7 +138,8 @@ private:
     virtual std::shared_ptr<RunnerItf>          CreateRunner();
     virtual std::shared_ptr<FileSystemItf>      CreateFileSystem();
     virtual std::shared_ptr<MonitoringItf>      CreateMonitoring();
-    virtual std::shared_ptr<ContainerRunnerItf> CreateContainerRunner(const ContainerConfig& config);
+    virtual std::shared_ptr<ContainerRunnerItf> CreateContainerRunner(
+        const ContainerConfig& config, sm::utils::SystemdConnItf& systemdConn);
 
     Error UpdateRunStatus(const std::vector<RunStatus>& instances) override;
 
