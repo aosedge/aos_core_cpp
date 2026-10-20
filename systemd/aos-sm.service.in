@@ -10,6 +10,9 @@ Type=notify
 ExecStart=@CMAKE_INSTALL_PREFIX@/bin/aos_sm_app -c @CMAKE_INSTALL_PREFIX@/etc/aos/sm.cfg -v debug -j
 Restart=always
 RestartSec=10
+# Only SM itself gets SIGTERM: conmon monitors would forward it to their containers. The remaining processes get
+# SIGKILL once SM has exited, which conmon can't forward, so the containers keep running.
+KillMode=mixed
 
 [Install]
 WantedBy=multi-user.target

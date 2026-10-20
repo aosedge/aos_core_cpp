@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <fcntl.h>
 #include <poll.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -33,9 +34,10 @@ namespace {
 // this process's own sd_notify() calls, and a spawned child that inherits it may try to use it for its own
 // notifications, which can fail or behave unexpectedly. Building an explicit envp per call (rather than
 // mutating the process-wide environment) needs no locking, so concurrent callers spawn fully in parallel.
+// Variables given in env override the inherited ones of the same name.
 class SpawnArgs {
 public:
-    explicit SpawnArgs(const std::vector<std::string>& args)
+    SpawnArgs(const std::vector<std::string>& args, const std::vector<std::string>& env)
     {
         mArgv.reserve(args.size() + 1);
 
@@ -45,12 +47,24 @@ public:
         mArgv.push_back(nullptr);
 
         for (char** var = environ; *var != nullptr; ++var) {
-            if (std::string_view(*var).rfind("NOTIFY_SOCKET=", 0) == 0) {
+            if (HasName(*var, "NOTIFY_SOCKET=")) {
+                continue;
+            }
+
+            if (std::any_of(env.begin(), env.end(), [var](const std::string& extra) {
+                    const auto nameEnd = extra.find('=');
+
+                    return nameEnd != std::string::npos
+                        && HasName(*var, std::string_view(extra).substr(0, nameEnd + 1));
+                })) {
                 continue;
             }
 
             mEnvp.push_back(*var);
         }
+
+        (void)std::transform(env.begin(), env.end(), std::back_inserter(mEnvp),
+            [](const std::string& var) { return const_cast<char*>(var.c_str()); });
 
         mEnvp.push_back(nullptr);
     }
@@ -59,17 +73,21 @@ public:
     char* const* Envp() { return mEnvp.data(); }
 
 private:
+    // name includes the trailing '='.
+    static bool HasName(std::string_view var, std::string_view name) { return var.rfind(name, 0) == 0; }
+
     std::vector<char*> mArgv;
     std::vector<char*> mEnvp;
 };
 
-Error SpawnProcess(const std::vector<std::string>& args, const posix_spawn_file_actions_t* fileActions, pid_t& pid)
+Error SpawnProcess(const std::vector<std::string>& args, const std::vector<std::string>& env,
+    const posix_spawn_file_actions_t* fileActions, pid_t& pid)
 {
     if (args.empty()) {
         return Error(ErrorEnum::eInvalidArgument, "exec command requires at least one argument");
     }
 
-    if (SpawnArgs spawnArgs(args);
+    if (SpawnArgs spawnArgs(args, env);
         posix_spawnp(&pid, args[0].c_str(), fileActions, nullptr, spawnArgs.Argv(), spawnArgs.Envp()) != 0) {
         return Error(ErrorEnum::eRuntime, "can't spawn process");
     }
@@ -146,7 +164,7 @@ RetWithError<std::string> ExecCommand(
 
     pid_t pid = -1;
 
-    if (Error err = SpawnProcess(args, &actions, pid); !err.IsNone()) {
+    if (Error err = SpawnProcess(args, {}, &actions, pid); !err.IsNone()) {
         return {"", err};
     }
 
@@ -186,15 +204,56 @@ RetWithError<std::string> ExecCommand(
     return {outStr, CheckExitCode(rc, outStr, expectedExitCodes)};
 }
 
-Error ExecDetachedCommand(const std::vector<std::string>& args, const std::initializer_list<int>& expectedExitCodes)
+Error ExecDetachedCommand(const std::vector<std::string>& args, const std::vector<std::string>& env,
+    const std::vector<int>& fds, const std::initializer_list<int>& expectedExitCodes)
 {
-    // No pipe/file actions here: the spawned process inherits this process's actual stdout/stderr. This is
-    // for commands that daemonize a long-running process expected to keep producing output for its whole
-    // lifetime, which a pipe capturing just the launcher command's own short-lived setup output isn't
-    // suited for.
+    // No stdout/stderr redirection here: the spawned process inherits this process's actual stdout/stderr. This is
+    // for commands that daemonize a long-running process expected to keep producing output for its whole lifetime,
+    // which a pipe capturing just the launcher command's own short-lived setup output isn't suited for.
+    posix_spawn_file_actions_t actions;
+
+    if (auto rc = posix_spawn_file_actions_init(&actions); rc != 0) {
+        return Error(rc, "can't init spawn file actions");
+    }
+
+    auto destroyActions = DeferRelease(&actions, posix_spawn_file_actions_destroy);
+
+    const int firstFD = STDERR_FILENO + 1;
+    const int lastFD  = firstFD + static_cast<int>(fds.size());
+
+    std::vector<int> dupFDs; // NOSONAR cpp:M23_058 - POSIX file descriptor type
+
+    auto closeDupFDs = DeferRelease(&dupFDs, [](const std::vector<int>* fdList) {
+        for (auto fd : *fdList) {
+            (void)close(fd);
+        }
+    });
+
+    for (size_t i = 0; i < fds.size(); ++i) {
+        // dup2() onto the very same fd number leaves FD_CLOEXEC set, which would close the fd on exec, and dup2() onto
+        // an fd that is still to be passed would replace it. Duplicating every fd above the passed range first makes
+        // each dup2() below target a different fd that isn't used as a source.
+        const int fd = fcntl(fds[i], F_DUPFD_CLOEXEC, lastFD); // NOSONAR cpp:M23_058 - POSIX file descriptor type
+        if (fd < 0) {
+            return Error(errno, "can't duplicate fd");
+        }
+
+        dupFDs.push_back(fd);
+
+        if (auto rc = posix_spawn_file_actions_adddup2(&actions, fd, firstFD + static_cast<int>(i)); rc != 0) {
+            return Error(rc, "can't pass fd");
+        }
+    }
+
+    // A daemonized process may live much longer than this call: don't let it hold on to any other fd of this process
+    // that happens to be inheritable, e.g. a pipe another thread is creating for its own child.
+    if (auto rc = posix_spawn_file_actions_addclosefrom_np(&actions, lastFD); rc != 0) {
+        return Error(rc, "can't close inherited fds");
+    }
+
     pid_t pid = -1;
 
-    if (auto err = SpawnProcess(args, nullptr, pid); !err.IsNone()) {
+    if (auto err = SpawnProcess(args, env, &actions, pid); !err.IsNone()) {
         return err;
     }
 
