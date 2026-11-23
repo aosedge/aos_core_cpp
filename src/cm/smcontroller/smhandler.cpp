@@ -88,11 +88,6 @@ void SMHandler::Stop()
     mCondVar.notify_one();
 }
 
-String SMHandler::GetNodeID() const
-{
-    return mNodeID;
-}
-
 Error SMHandler::GetNodeConfigStatus(NodeConfigStatus& status)
 {
     LOG_DBG() << "Get node configuration status" << Log::Field("nodeID", GetNodeID());
