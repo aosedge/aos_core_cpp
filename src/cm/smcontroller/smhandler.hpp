@@ -107,7 +107,7 @@ public:
      *
      * @return String.
      */
-    String GetNodeID() const;
+    String GetNodeID() const { return mNodeID; } // NOSONAR cpp:S5912 - String serves as a view over StaticString
 
     /**
      * Gets node config status.
