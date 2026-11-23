@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <iterator>
+
 #include <openssl/pem.h>
 
 #include "pk11uri.hpp"
@@ -17,14 +19,14 @@ namespace {
 constexpr auto cP11ProvPEMLabel = "PKCS#11 PROVIDER URI";
 
 const ASN1_TEMPLATE cP11ProvPK11URISeqTT[] = {
-    {(0), (0), __builtin_offsetof(P11PROV_PK11_URI, desc), "desc", (ASN1_VISIBLESTRING_it)},
-    {(0), (0), __builtin_offsetof(P11PROV_PK11_URI, uri), "uri", (ASN1_UTF8STRING_it)},
+    {0, 0, __builtin_offsetof(P11PROV_PK11_URI, desc), "desc", ASN1_VISIBLESTRING_it},
+    {0, 0, __builtin_offsetof(P11PROV_PK11_URI, uri), "uri", ASN1_UTF8STRING_it},
 };
 
 const ASN1_ITEM* P11PROV_PK11_URI_it(void)
 {
-    static const ASN1_ITEM local_it = {0x1, 16, cP11ProvPK11URISeqTT,
-        sizeof(cP11ProvPK11URISeqTT) / sizeof(ASN1_TEMPLATE), nullptr, sizeof(P11PROV_PK11_URI), "P11PROV_PK11_URI"};
+    static const ASN1_ITEM local_it = {0x1, 16, cP11ProvPK11URISeqTT, std::size(cP11ProvPK11URISeqTT), nullptr,
+        sizeof(P11PROV_PK11_URI), "P11PROV_PK11_URI"};
     return &local_it;
 }
 
