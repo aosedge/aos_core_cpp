@@ -22,8 +22,13 @@ struct NetworkPool {
 /**
  * Reserved AoS container networks, including networks allocated on other nodes.
  */
-inline constexpr std::array<NetworkPool, 6> cNetworkPools {{{"172.17.0.0/16", 16}, {"172.18.0.0/16", 16},
-    {"172.19.0.0/16", 16}, {"172.20.0.0/14", 16}, {"172.24.0.0/14", 16}, {"172.28.0.0/14", 16}}};
+inline constexpr std::array<NetworkPool, 6> cNetworkPools {
+    {{"172.17.0.0/16", 16}, // NOSONAR cpp:S1313 - private network range
+        {"172.18.0.0/16", 16}, // NOSONAR cpp:S1313 - private network range
+        {"172.19.0.0/16", 16}, // NOSONAR cpp:S1313 - private network range
+        {"172.20.0.0/14", 16}, // NOSONAR cpp:S1313 - private network range
+        {"172.24.0.0/14", 16}, // NOSONAR cpp:S1313 - private network range
+        {"172.28.0.0/14", 16}}}; // NOSONAR cpp:S1313 - private network range
 
 } // namespace aos::common::network
 

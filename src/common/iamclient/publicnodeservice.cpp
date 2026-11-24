@@ -32,7 +32,7 @@ PublicNodesService::~PublicNodesService()
 }
 
 Error PublicNodesService::Init(const std::string& iamServerURL, TLSCredentialsItf& tlsCredentials,
-    bool insecureConnection, bool publicServer, const std::string& certStorage)
+    bool insecureConnection, bool publicServer, const std::string& certStorage) // NOSONAR cpp:S6009 - stored in member
 {
     LOG_DBG() << "Init public nodes service" << Log::Field("iamServerURL", iamServerURL.c_str())
               << Log::Field("publicServer", publicServer) << Log::Field("insecureConnection", insecureConnection);

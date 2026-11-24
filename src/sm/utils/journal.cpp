@@ -5,7 +5,7 @@
  */
 
 #include <systemd/sd-journal.h>
-#undef LOG_ERR
+#undef LOG_ERR // NOSONAR cpp:S959 - conflicts with Aos LOG_ERR
 
 #include <Poco/NumberParser.h>
 
@@ -23,7 +23,7 @@ namespace aos::sm::utils {
 
 namespace {
 
-RetWithError<std::string> ExtractValue(void* journalData, size_t journalDataLen)
+RetWithError<std::string> ExtractValue(void* journalData, size_t journalDataLen) // NOSONAR cpp:S5008 - journal C API
 {
     if (!journalData || journalDataLen == 0) {
         return {"", AOS_ERROR_WRAP(ErrorEnum::eInvalidArgument)};

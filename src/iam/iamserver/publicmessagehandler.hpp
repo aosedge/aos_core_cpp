@@ -99,11 +99,11 @@ protected:
     iam::permhandler::PermHandlerItf*        GetPermHandler() { return mPermHandler; }
     iam::currentnode::CurrentNodeHandlerItf* GetCurrentNodeHandler() { return mCurrentNodeHandler; }
     NodeController*                          GetNodeController() { return mNodeController; }
-    NodeInfo&                                GetNodeInfo() { return mNodeInfo; }
-    iam::nodemanager::NodeManagerItf*        GetNodeManager() { return mNodeManager; }
-    aos::iamclient::CertProviderItf*         GetCertProvider() { return mCertProvider; }
-    Error                                    SetNodeState(const std::string& nodeID, const NodeState& state);
-    bool                                     ProcessOnThisNode(const std::string& nodeID);
+    NodeInfo&                         GetNodeInfo() { return mNodeInfo; } // NOSONAR cpp:S1242 - same name on purpose
+    iam::nodemanager::NodeManagerItf* GetNodeManager() { return mNodeManager; }
+    aos::iamclient::CertProviderItf*  GetCertProvider() { return mCertProvider; }
+    Error                             SetNodeState(const std::string& nodeID, const NodeState& state);
+    bool                              ProcessOnThisNode(const std::string& nodeID);
 
     template <typename R>
     grpc::Status RequestWithRetry(R request)

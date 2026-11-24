@@ -363,7 +363,7 @@ RetWithError<std::string> EFIBootController::GetPartitionPrefix() const
 
     std::string device = match[1];
 
-    while (!device.empty() && std::isdigit(device.back())) {
+    while (!device.empty() && std::isdigit(device.back())) { // NOSONAR cpp:M23_404 - ASCII device name
         device.pop_back();
     }
 
@@ -390,13 +390,14 @@ RetWithError<std::vector<uint16_t>> EFIBootController::ReadVariable(const std::s
 std::vector<uint16_t> EFIBootController::ToUint16(const std::vector<uint8_t>& data) const
 {
     return std::vector<uint16_t> {
-        reinterpret_cast<const uint16_t*>(data.data()), reinterpret_cast<const uint16_t*>(data.data() + data.size())};
+        reinterpret_cast<const uint16_t*>(data.data()), // NOSONAR cpp:S3630 - EFI variable data
+        reinterpret_cast<const uint16_t*>(data.data() + data.size())}; // NOSONAR cpp:S3630 - EFI variable data
 }
 
 std::vector<uint8_t> EFIBootController::ToUint8(const std::vector<uint16_t>& data) const
 {
-    return std::vector<uint8_t> {reinterpret_cast<const uint8_t*>(data.data()),
-        reinterpret_cast<const uint8_t*>(data.data()) + data.size() * sizeof(uint16_t)};
+    return std::vector<uint8_t> {reinterpret_cast<const uint8_t*>(data.data()), // NOSONAR cpp:S6022, cpp:S3630
+        reinterpret_cast<const uint8_t*>(data.data()) + data.size() * sizeof(uint16_t)}; // NOSONAR cpp:S6022, cpp:S3630
 }
 
 Error EFIBootController::UpdateBootOrder(const std::vector<uint16_t>& newBootIDs) const

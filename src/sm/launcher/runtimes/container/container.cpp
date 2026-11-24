@@ -28,7 +28,7 @@ namespace {
  * Consts
  **********************************************************************************************************************/
 
-const char* const cDefaultHostFSBinds[] = {"bin", "sbin", "lib", "lib64", "usr"};
+const char* const cDefaultHostFSBinds[] = {"bin", "sbin", "lib", "lib64", "usr"}; // NOSONAR cpp:M23_356 - bind paths
 
 } // namespace
 
@@ -261,7 +261,7 @@ Error ContainerRuntime::StartInstance(const InstanceInfo& instanceInfo, Instance
         instance->GetStatus(status);
         SendInstanceStatus(status);
 
-        auto sendStatus = DeferRelease(instance.get(), [this, &instance, &status](void*) {
+        auto sendStatus = DeferRelease(instance.get(), [this, &instance, &status](void*) { // NOSONAR cpp:S5008
             instance->GetStatus(status);
             SendInstanceStatus(status);
         });
@@ -295,7 +295,7 @@ Error ContainerRuntime::StopInstance(const InstanceIdent& instanceIdent, Instanc
             (void)mCurrentInstances.erase(it);
         }
 
-        auto sendStatus = DeferRelease(instance.get(), [this, &instance, &status](void*) {
+        auto sendStatus = DeferRelease(instance.get(), [this, &instance, &status](void*) { // NOSONAR cpp:S5008
             instance->GetStatus(status);
             SendInstanceStatus(status);
         });

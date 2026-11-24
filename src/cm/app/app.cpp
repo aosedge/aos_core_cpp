@@ -32,7 +32,7 @@ void ErrorHandler(int sig)
 {
     static constexpr auto cBacktraceSize = 32;
 
-    void* array[cBacktraceSize] = {};
+    void* array[cBacktraceSize] = {}; // NOSONAR cpp:M23_356 - backtrace C API buffer
 
     switch (sig) {
     case SIGILL:
@@ -127,7 +127,7 @@ void App::uninitialize()
     mAosCore->Stop();
 }
 
-int App::main(const ArgVec& args)
+int App::main(const ArgVec& args) // NOSONAR cpp:M23_134 - Poco::Util::Application entry point
 {
     (void)args;
 
@@ -181,7 +181,7 @@ void App::HandleHelp(const std::string& name, const std::string& value)
     stopOptionsProcessing();
 }
 
-void App::HandleConfigFile(const std::string& name, const std::string& value)
+void App::HandleConfigFile(const std::string& name, const std::string& value) // NOSONAR cpp:S6009 - Poco handler
 {
     (void)name;
 

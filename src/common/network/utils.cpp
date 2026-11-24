@@ -57,8 +57,8 @@ bool NetworkContainsIP(const std::string& networkCIDR, const std::string& ipAddr
         throw std::runtime_error("failed to get binary address");
     }
 
-    uint32_t networkAddr = ntohl(*reinterpret_cast<uint32_t*>(networkData));
-    uint32_t ipAddress   = ntohl(*reinterpret_cast<uint32_t*>(ipData));
+    uint32_t networkAddr = ntohl(*reinterpret_cast<uint32_t*>(networkData)); // NOSONAR cpp:S3630 - libnl C API
+    uint32_t ipAddress   = ntohl(*reinterpret_cast<uint32_t*>(ipData)); // NOSONAR cpp:S3630 - libnl C API
     int      prefixLen   = nl_addr_get_prefixlen(network);
 
     uint32_t mask = (0xFFFFFFFFU << (32 - prefixLen));
@@ -84,7 +84,7 @@ Error GetRouteList(std::vector<RouteInfo>& routes)
     [[maybe_unused]] auto cleanupCache = DeferRelease(cacheRaw, [](nl_cache* cache) { nl_cache_free(cache); });
 
     for (auto obj = nl_cache_get_first(cacheRaw); obj != nullptr; obj = nl_cache_get_next(obj)) {
-        auto route = reinterpret_cast<struct rtnl_route*>(obj);
+        auto route = reinterpret_cast<struct rtnl_route*>(obj); // NOSONAR cpp:S3630 - libnl C API
 
         auto* nh = rtnl_route_nexthop_n(route, 0);
         if (!nh) {
@@ -97,7 +97,7 @@ Error GetRouteList(std::vector<RouteInfo>& routes)
 
         if (rtnl_route_get_table(route) == RT_TABLE_MAIN) {
             if (const auto* dst = rtnl_route_get_dst(route); dst && nl_addr_get_prefixlen(dst) > 0) {
-                char buf[INET6_ADDRSTRLEN] = {};
+                char buf[INET6_ADDRSTRLEN] = {}; // NOSONAR cpp:M23_356 - C API buffer
 
                 (void)nl_addr2str(dst, buf, sizeof(buf));
                 info.mDestination = buf;
@@ -105,7 +105,7 @@ Error GetRouteList(std::vector<RouteInfo>& routes)
 
             // Get gateway from next hop
             if (const auto* gw = rtnl_route_nh_get_gateway(nh); gw) {
-                char buf[INET6_ADDRSTRLEN] = {};
+                char buf[INET6_ADDRSTRLEN] = {}; // NOSONAR cpp:M23_356 - C API buffer
 
                 (void)nl_addr2str(gw, buf, sizeof(buf));
                 info.mGateway = buf;

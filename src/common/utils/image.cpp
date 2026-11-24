@@ -27,7 +27,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-const std::unordered_map<std::string, std::regex> cAnchoredEncodedRegexps
+const std::unordered_map<std::string, std::regex> cAnchoredEncodedRegexps // NOSONAR cpp:M23_388 - constant lookup table
     = {{"sha256", std::regex(R"(^[a-f0-9]{64}$)")}, {"sha384", std::regex(R"(^[a-f0-9]{96}$)")},
         {"sha512", std::regex(R"(^[a-f0-9]{128}$)")}};
 

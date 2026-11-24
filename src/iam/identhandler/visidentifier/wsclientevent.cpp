@@ -17,7 +17,7 @@ WSClientEvent::Details WSClientEvent::Wait()
     return mDetails;
 }
 
-void WSClientEvent::Set(const EventEnum code, const std::string& message)
+void WSClientEvent::Set(const EventEnum code, const std::string& message) // NOSONAR cpp:S6009 - stored in member
 {
     mDetails.mCode    = code;
     mDetails.mMessage = message;

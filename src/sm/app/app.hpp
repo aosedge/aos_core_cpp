@@ -20,7 +20,7 @@ class App : public Poco::Util::ServerApplication {
 protected:
     void initialize(Application& self) override;
     void uninitialize() override;
-    int  main(const ArgVec& args) override;
+    int  main(const ArgVec& args) override; // NOSONAR cpp:M23_134 - Poco::Util::Application entry point
     void defineOptions(Poco::Util::OptionSet& options) override;
 
 private:

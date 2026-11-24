@@ -50,7 +50,8 @@ public:
      * @param certLoader certificate loader.
      * @returns Error.
      */
-    Error Init(const config::IAMClientConfig& config, aos::iamclient::IdentProviderItf* identProvider,
+    Error Init( // NOSONAR cpp:S1242 - Init initializes all service clients
+        const config::IAMClientConfig& config, aos::iamclient::IdentProviderItf* identProvider,
         aos::iamclient::CertProviderItf& certProvider, provisionmanager::ProvisionManagerItf& provisionManager,
         common::iamclient::TLSCredentialsItf& tlsCredentials, currentnode::CurrentNodeHandlerItf& currentNodeHandler,
         bool provisioningMode, crypto::CertLoaderItf& certLoader);

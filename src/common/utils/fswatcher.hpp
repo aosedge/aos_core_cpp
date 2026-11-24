@@ -118,7 +118,8 @@ public:
      * @param events list of fs events to watch.
      * @return Error.
      */
-    Error Init(Duration pollTimeout, Duration notifyTimeout, const std::vector<fs::FSEvent>& events);
+    Error Init( // NOSONAR cpp:S1242 - Init takes an additional timeout
+        Duration pollTimeout, Duration notifyTimeout, const std::vector<fs::FSEvent>& events);
 
 protected:
     Error StartImpl() override;

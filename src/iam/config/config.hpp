@@ -31,7 +31,7 @@ namespace aos::iam::config {
 /*
  * Identifier plugin parameters.
  */
-struct IdentifierConfig {
+struct IdentifierConfig { // NOSONAR cpp:S5018 - Poco::Dynamic::Var move is not noexcept
     std::string        mPlugin;
     Poco::Dynamic::Var mParams;
 };
@@ -39,7 +39,7 @@ struct IdentifierConfig {
 /*
  * HW ID provider plugin parameters.
  */
-struct HWIDConfig {
+struct HWIDConfig { // NOSONAR cpp:S5018 - Poco::Dynamic::Var move is not noexcept
     std::string        mPlugin;
     Poco::Dynamic::Var mParams;
 };
@@ -70,7 +70,7 @@ struct VISIdentifierModuleParams {
 /*
  * Module configuration.
  */
-struct ModuleConfig {
+struct ModuleConfig { // NOSONAR cpp:S5018 - Poco::Dynamic::Var move is not noexcept
     std::string              mID;
     std::string              mPlugin;
     std::string              mAlgorithm;
@@ -151,7 +151,7 @@ struct IAMServerConfig : IAMConfig {
 /*
  * Config instance.
  */
-struct Config {
+struct Config { // NOSONAR cpp:S5018 - Poco::Dynamic::Var move is not noexcept
     NodeInfoConfig            mNodeInfo;
     IAMClientConfig           mIAMClient;
     IAMServerConfig           mIAMServer;

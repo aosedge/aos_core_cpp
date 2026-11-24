@@ -364,9 +364,11 @@ void Database::FromAosCertInfo(const String& storageID, const aos::CertInfo& cer
 
 void Database::ToAosCertInfo(const CertInfo& certInfo, aos::CertInfo& result)
 {
-    result.mIssuer = Array<uint8_t>(reinterpret_cast<const uint8_t*>(certInfo.get<CertColumns::eIssuer>().rawContent()),
+    result.mIssuer = Array<uint8_t>(
+        reinterpret_cast<const uint8_t*>(certInfo.get<CertColumns::eIssuer>().rawContent()), // NOSONAR cpp:S3630
         certInfo.get<CertColumns::eIssuer>().size());
-    result.mSerial = Array<uint8_t>(reinterpret_cast<const uint8_t*>(certInfo.get<CertColumns::eSerial>().rawContent()),
+    result.mSerial = Array<uint8_t>(
+        reinterpret_cast<const uint8_t*>(certInfo.get<CertColumns::eSerial>().rawContent()), // NOSONAR cpp:S3630
         certInfo.get<CertColumns::eSerial>().size());
 
     result.mCertURL = certInfo.get<CertColumns::eCertURL>().c_str();
