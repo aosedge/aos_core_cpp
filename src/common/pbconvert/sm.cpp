@@ -1309,7 +1309,9 @@ void ConvertToProto(const BlobInfo& src, servicemanager::v5::BlobInfo& dst)
         dst.add_urls(url.CStr());
     }
 
-    dst.set_sha256(std::string(reinterpret_cast<const char*>(src.mSHA256.Get()), src.mSHA256.Size()));
+    dst.set_sha256(
+        std::string(reinterpret_cast<const char*>(src.mSHA256.Get()), // NOSONAR cpp:S3630 - bytes as char data
+            src.mSHA256.Size()));
     dst.set_size(src.mSize);
 }
 
@@ -1330,8 +1332,9 @@ Error ConvertFromProto(const servicemanager::v5::BlobInfo& src, const String& di
         }
     }
 
-    if (auto err = dst.mSHA256.Assign(
-            Array<uint8_t>(reinterpret_cast<const uint8_t*>(src.sha256().data()), src.sha256().size()));
+    if (auto err = dst.mSHA256.Assign(Array<uint8_t>(
+            reinterpret_cast<const uint8_t*>(src.sha256().data()), // NOSONAR cpp:S3630 - string bytes as uint8_t array
+            src.sha256().size()));
         !err.IsNone()) {
         return AOS_ERROR_WRAP(err);
     }

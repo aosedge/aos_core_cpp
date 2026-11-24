@@ -233,7 +233,7 @@ std::string Firewall::ChainName(const String& instanceID)
     for (size_t i = 0; i < instanceID.Size(); ++i) {
         const auto c = instanceID[i];
 
-        if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') {
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') { // NOSONAR cpp:M23_404 - ASCII names only
             name += c;
         } else {
             name += '_';

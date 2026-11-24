@@ -21,7 +21,7 @@ namespace aos::sm::smclient {
  * Public
  **********************************************************************************************************************/
 
-Error SMClient::Init(const Config& config, const std::string& nodeID,
+Error SMClient::Init(const Config& config, const std::string& nodeID, // NOSONAR cpp:S6009 - stored in member
     aos::common::iamclient::TLSCredentialsItf& tlsCredentials, aos::iamclient::CertProviderItf& certProvider,
     launcher::RuntimeInfoProviderItf&         runtimeInfoProvider,
     resourcemanager::ResourceInfoProviderItf& resourceInfoProvider, nodeconfig::NodeConfigHandlerItf& nodeConfigHandler,

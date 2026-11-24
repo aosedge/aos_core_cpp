@@ -564,7 +564,7 @@ void SMController::ScheduleRestart()
     }
 
     if (auto err = mReconnectTimer.Start(
-            cReconnectRetryTimeout, [this](void*) { OnRestartTimer(); }, false);
+            cReconnectRetryTimeout, [this](void*) { OnRestartTimer(); }, false); // NOSONAR cpp:S5008 - timer callback
         !err.IsNone()) {
         LOG_ERR() << "Failed to start reconnect timer" << Log::Field(err);
     }

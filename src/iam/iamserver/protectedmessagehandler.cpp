@@ -26,7 +26,7 @@ namespace {
  * Constants
  **********************************************************************************************************************/
 
-const Error cStreamNotFoundError = {ErrorEnum::eNotFound, "stream not found"};
+const Error cStreamNotFoundError = {ErrorEnum::eNotFound, "stream not found"}; // NOSONAR cpp:M23_388 - error object
 
 } // namespace
 

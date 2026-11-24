@@ -26,7 +26,8 @@ namespace aos::cm::networkmanager {
  * Public
  **********************************************************************************************************************/
 
-void DNSServer::Init(const std::string& dnsStoragePath, const std::string& dnsPidFile, const std::string& dnsIP)
+void DNSServer::Init(
+    const std::string& dnsStoragePath, const std::string& dnsPidFile, const std::string& dnsIP) // NOSONAR cpp:S6009
 {
     mDNSStoragePath = dnsStoragePath;
     mDNSPidFile     = dnsPidFile;

@@ -38,7 +38,7 @@ void SegmentationHandler(int sig)
 {
     static constexpr auto cBacktraceSize = 32;
 
-    void*  array[cBacktraceSize];
+    void*  array[cBacktraceSize]; // NOSONAR cpp:M23_356 - backtrace C API buffer
     size_t size;
 
     LOG_ERR() << "Segmentation fault";
@@ -233,7 +233,7 @@ void App::reinitialize(Application& self)
     Application::reinitialize(self);
 }
 
-int App::main(const ArgVec& args)
+int App::main(const ArgVec& args) // NOSONAR cpp:M23_134 - Poco::Util::Application entry point
 {
     (void)args;
 

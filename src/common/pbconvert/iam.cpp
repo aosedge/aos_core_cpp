@@ -160,8 +160,9 @@ Error ConvertToAos(const iamanager::v7::CertKeyInfo& src, CertInfo& dst)
         return AOS_ERROR_WRAP(err);
     }
 
-    return dst.mIssuer.Assign(
-        Array<uint8_t>(reinterpret_cast<const uint8_t*>(src.issuer().data()), src.issuer().size()));
+    return dst.mIssuer.Assign(Array<uint8_t>(
+        reinterpret_cast<const uint8_t*>(src.issuer().data()), // NOSONAR cpp:S3630 - string bytes as uint8_t array
+        src.issuer().size()));
 }
 
 } // namespace aos::common::pbconvert

@@ -34,7 +34,7 @@ void GRPCClientCertListener::ScheduleReconnect()
     StopReconnectTimer();
 
     if (auto err = mReconnectTimer.Start(
-            cReconnectRetryTimeout, [this](void*) { OnReconnectTimer(); }, true);
+            cReconnectRetryTimeout, [this](void*) { OnReconnectTimer(); }, true); // NOSONAR cpp:S5008 - timer callback
         !err.IsNone()) {
         LOG_ERR() << "Failed to start reconnect timer" << Log::Field("client", mClientName.c_str()) << Log::Field(err);
     }
