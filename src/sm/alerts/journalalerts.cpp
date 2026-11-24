@@ -18,10 +18,11 @@ namespace aos::sm::alerts {
  * Statics
  **********************************************************************************************************************/
 
-const std::unordered_map<std::string, CoreComponentType::Enum> JournalAlerts::cCoreComponentServices = {
-    {"aos-cm.service", CoreComponentType::Enum::eCM},
-    {"aos-sm.service", CoreComponentType::Enum::eSM},
-    {"aos-iam.service", CoreComponentType::Enum::eIAM},
+const std::unordered_map<std::string, CoreComponentType::Enum>
+    JournalAlerts::cCoreComponentServices /* NOSONAR cpp:M23_388 */ = {
+        {"aos-cm.service", CoreComponentType::Enum::eCM},
+        {"aos-sm.service", CoreComponentType::Enum::eSM},
+        {"aos-iam.service", CoreComponentType::Enum::eIAM},
 };
 
 /***********************************************************************************************************************
@@ -136,7 +137,7 @@ void JournalAlerts::SetupJournal()
 }
 
 // cppcheck-suppress constParameterCallback
-void JournalAlerts::OnTimer(Poco::Timer& timer)
+void JournalAlerts::OnTimer(Poco::Timer& timer) // NOSONAR cpp:S995 - Poco timer callback signature
 {
     (void)timer;
 
@@ -298,7 +299,7 @@ std::optional<SystemAlert> JournalAlerts::GetSystemAlert(const utils::JournalEnt
     return alert;
 }
 
-void JournalAlerts::WriteAlertMsg(const std::string& src, String& dst)
+void JournalAlerts::WriteAlertMsg(const std::string& src, String& dst) // NOSONAR cpp:S6009 - needs null-terminated
 {
     dst = src.substr(0, dst.MaxSize() - 1).c_str();
 }

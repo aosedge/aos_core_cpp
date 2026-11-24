@@ -133,7 +133,7 @@ std::string GetOpensslErrorString()
     unsigned long      errCode = 0;
 
     while ((errCode = ERR_get_error()) != 0) {
-        char buf[256] = {};
+        char buf[256] = {}; // NOSONAR cpp:M23_356 - OpenSSL error buffer
 
         ERR_error_string_n(errCode, buf, sizeof(buf));
         oss << buf << std::endl;

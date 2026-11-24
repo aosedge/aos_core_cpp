@@ -23,7 +23,7 @@ namespace {
  * Static
  **********************************************************************************************************************/
 
-RetWithError<Duration> ParseStringDuration(const std::string& durationStr)
+RetWithError<Duration> ParseStringDuration(const std::string& durationStr) // NOSONAR cpp:S6009 - regex iterators
 {
     static const std::map<std::string, Duration, std::less<>> units = {{"ns", Time::cNanoseconds},
         {"us", Time::cMicroseconds}, {"µs", Time::cMicroseconds}, {"ms", Time::cMilliseconds}, {"s", Time::cSeconds},

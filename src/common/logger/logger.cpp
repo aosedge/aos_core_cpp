@@ -21,11 +21,11 @@ namespace aos::common::logger {
  * Static
  **********************************************************************************************************************/
 
-std::mutex      Logger::sMutex;
-bool            Logger::sColored  = true;
-Logger::Backend Logger::sBackend  = Logger::Backend::eStdIO;
-aos::LogLevel   Logger::sLogLevel = aos::LogLevelEnum::eInfo;
-Logger*         Logger::mInstance {};
+std::mutex      Logger::sMutex; // NOSONAR cpp:M23_388 - static logger state
+bool            Logger::sColored  = true; // NOSONAR cpp:M23_388 - static logger state
+Logger::Backend Logger::sBackend  = Logger::Backend::eStdIO; // NOSONAR cpp:M23_388 - static logger state
+aos::LogLevel   Logger::sLogLevel = aos::LogLevelEnum::eInfo; // NOSONAR cpp:M23_388 - static logger state
+Logger*         Logger::mInstance {}; // NOSONAR cpp:M23_388 - static logger state
 
 /***********************************************************************************************************************
  * Public

@@ -32,7 +32,7 @@ public:
 
     static Array<const char* const> GetStrings()
     {
-        static const char* const sStrings[] = {"filter", "nat"};
+        static const char* const sStrings[] = {"filter", "nat"}; // NOSONAR cpp:M23_356 - string table for EnumStringer
 
         return Array<const char* const>(sStrings, ArraySize(sStrings));
     };
@@ -55,7 +55,7 @@ public:
 
     static Array<const char* const> GetStrings()
     {
-        static const char* const sStrings[] = {"forward", "postrouting", "input", "output"};
+        static const char* const sStrings[] = {"forward", "postrouting", "input", "output"}; // NOSONAR cpp:M23_356
 
         return Array<const char* const>(sStrings, ArraySize(sStrings));
     };
@@ -79,7 +79,7 @@ public:
 
     static Array<const char* const> GetStrings()
     {
-        static const char* const sStrings[] = {"accept", "drop", "jump", "masquerade", "return"};
+        static const char* const sStrings[] = {"accept", "drop", "jump", "masquerade", "return"}; // NOSONAR cpp:M23_356
 
         return Array<const char* const>(sStrings, ArraySize(sStrings));
     };

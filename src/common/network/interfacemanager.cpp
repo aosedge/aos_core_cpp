@@ -44,7 +44,7 @@ namespace {
 // Linux >= 3.8.
 Error WithNetNS(const std::string& netNSPath, const std::function<Error()>& fn)
 {
-    char savedNsPath[64] = {};
+    char savedNsPath[64] = {}; // NOSONAR cpp:M23_356 - C API buffer
     (void)snprintf(savedNsPath, sizeof(savedNsPath), "/proc/%d/task/%d/ns/net", getpid(), gettid());
 
     int savedNsFd = open(savedNsPath, O_RDONLY | O_CLOEXEC);
@@ -85,7 +85,7 @@ RetWithError<std::string> GenerateMACAddress(crypto::RandomItf& random)
     }
 
     // Set the local bit
-    mac[0] = (mac[0] & 0xFE) | 0x02;
+    mac[0] = (mac[0] & 0xFE) | 0x02; // NOSONAR cpp:S6022 - MAC address byte
 
     std::stringstream ss;
 
@@ -117,7 +117,7 @@ void SetBroadcast(rtnl_addr* addrObj, const IPAddr& addr, int prefixlen)
     // Calculate broadcast: broadcast = ip | ~netmask
     broadcast.s_addr = (ipAddr.s_addr & netmask.s_addr) | ~netmask.s_addr;
 
-    char brdStr[INET_ADDRSTRLEN] = {};
+    char brdStr[INET_ADDRSTRLEN] = {}; // NOSONAR cpp:M23_356 - C API buffer
 
     (void)inet_ntop(AF_INET, &broadcast, brdStr, INET_ADDRSTRLEN);
 
@@ -226,7 +226,7 @@ Error InterfaceManager::GetLink(const String& ifname, sm::networkmanager::LinkIn
     info.mMaster.Clear();
 
     if (const auto masterIndex = rtnl_link_get_master(link.Get()); masterIndex > 0) {
-        char masterName[IFNAMSIZ] = {};
+        char masterName[IFNAMSIZ] = {}; // NOSONAR cpp:M23_356 - C API buffer
 
         if (rtnl_link_i2name(cacheRaw, masterIndex, masterName, sizeof(masterName)) != nullptr) {
             if (err = info.mMaster.Assign(masterName); !err.IsNone()) {
@@ -257,7 +257,7 @@ Error InterfaceManager::GetUplinkInterface(String& ifname) const
         return err;
     }
 
-    char name[IF_NAMESIZE] = {};
+    char name[IF_NAMESIZE] = {}; // NOSONAR cpp:M23_356 - C API buffer
 
     if (if_indextoname(static_cast<unsigned int>(index), name) == nullptr) {
         return AOS_ERROR_WRAP(Error(ErrorEnum::eNotFound,
@@ -423,7 +423,7 @@ Error InterfaceManager::GetAddrList(const String& ifname, int family, Array<IPAd
     rtnl_link_set_name(link.get(), ifname.CStr());
 
     for (auto obj = nl_cache_get_first(cacheRaw); obj != nullptr; obj = nl_cache_get_next(obj)) {
-        auto addr = reinterpret_cast<struct rtnl_addr*>(obj);
+        auto addr = reinterpret_cast<struct rtnl_addr*>(obj); // NOSONAR cpp:S3630 - libnl C API
 
         if (rtnl_addr_get_ifindex(addr) == rtnl_link_get_ifindex(link.get())
             && (family == AF_UNSPEC || rtnl_addr_get_family(addr) == family)) {
@@ -432,7 +432,7 @@ Error InterfaceManager::GetAddrList(const String& ifname, int family, Array<IPAd
             ipAddr.mFamily = rtnl_addr_get_family(addr);
 
             if (const auto* local = rtnl_addr_get_local(addr); local) {
-                char buf[INET6_ADDRSTRLEN] = {};
+                char buf[INET6_ADDRSTRLEN] = {}; // NOSONAR cpp:M23_356 - C API buffer
 
                 (void)nl_addr2str(local, buf, sizeof(buf));
                 ipAddr.mIP = buf;

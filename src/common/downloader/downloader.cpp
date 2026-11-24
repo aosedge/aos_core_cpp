@@ -124,7 +124,7 @@ Error Downloader::Download(
  * Private
  **********************************************************************************************************************/
 
-Error Downloader::ConfigureTLS(CURL* curl)
+Error Downloader::ConfigureTLS(CURL* curl) // NOSONAR cpp:S5008 - libcurl handle type
 {
     if (auto result = curl_easy_setopt(curl, CURLOPT_SSLVERSION, static_cast<long>(CURL_SSLVERSION_TLSv1_2));
         result != CURLE_OK) {
@@ -176,7 +176,7 @@ Error Downloader::ConfigureTLS(CURL* curl)
     return ErrorEnum::eNone;
 }
 
-CURLcode Downloader::SSLContextCallback(CURL*, void* sslContext, void* userData)
+CURLcode Downloader::SSLContextCallback(CURL*, void* sslContext, void* userData) // NOSONAR cpp:S5008 - curl callback
 {
     auto* downloader = static_cast<Downloader*>(userData);
 
@@ -192,7 +192,7 @@ CURLcode Downloader::SSLContextCallback(CURL*, void* sslContext, void* userData)
         LOG_ERR() << "Failed to configure downloader TLS" << utils::ToAosError(e);
 
         return CURLE_SSL_CERTPROBLEM;
-    } catch (...) {
+    } catch (...) { // NOSONAR cpp:S2738 - exceptions must not reach curl
         return CURLE_SSL_CERTPROBLEM;
     }
 
@@ -357,7 +357,7 @@ bool Downloader::CheckRangeResponse(WriteContext* writeContext)
 }
 
 // cppcheck-suppress constParameterCallback
-size_t Downloader::WriteCallback(char* data, size_t size, size_t nmemb, void* userData)
+size_t Downloader::WriteCallback(char* data, size_t size, size_t nmemb, void* userData) // NOSONAR cpp:S5008
 {
     auto* writeContext = static_cast<WriteContext*>(userData);
 
@@ -371,7 +371,7 @@ size_t Downloader::WriteCallback(char* data, size_t size, size_t nmemb, void* us
 
 Error Downloader::CopyFile(const Poco::URI& uri, const String& outfilename)
 {
-    auto path = uri.getPath();
+    auto path = uri.getPath(); // NOSONAR cpp:S6010 - URI path is returned as string
     if (path.empty() && !uri.getHost().empty()) {
         path = uri.getHost();
     }
@@ -451,7 +451,7 @@ bool Downloader::IsCanceled(const ProgressContext* context)
 }
 
 int Downloader::XferInfoCallback(
-    void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow)
+    void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) // NOSONAR cpp:S5008
 {
     auto* ctx = static_cast<ProgressContext*>(clientp);
 

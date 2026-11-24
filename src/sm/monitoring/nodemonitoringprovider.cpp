@@ -26,7 +26,7 @@ namespace {
  * Consts
  **********************************************************************************************************************/
 
-const auto cUnitMapping = std::map<std::string, size_t, std::less<>> {
+const auto cUnitMapping /* NOSONAR cpp:M23_388 */ = std::map<std::string, size_t, std::less<>> {
     {"B", 1},
     {"KB", cKilobyte},
     {"MB", cKilobyte* cKilobyte},
@@ -63,7 +63,7 @@ Error NodeMonitoringProvider::Start()
     return ErrorEnum::eNone;
 }
 
-Error NodeMonitoringProvider::Stop()
+Error NodeMonitoringProvider::Stop() // NOSONAR cpp:S5817 - counterpart of Start
 {
     LOG_DBG() << "Stop node monitoring provider";
 

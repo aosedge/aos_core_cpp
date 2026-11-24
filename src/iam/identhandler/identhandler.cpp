@@ -29,7 +29,7 @@ public:
 
     static Array<const char* const> GetStrings()
     {
-        static const char* const sStrings[] = {
+        static const char* const sStrings[] /* NOSONAR cpp:M23_356 */ = {
             "fileidentifier",
             "visidentifier",
             "none",

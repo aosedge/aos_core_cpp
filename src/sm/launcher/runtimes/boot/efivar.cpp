@@ -30,7 +30,7 @@ Error EFIVar::ReadVariable(const std::string& name, std::vector<uint8_t>& data, 
     uint8_t* efiData = nullptr;
     auto     cleanup = DeferRelease(&efiData, [](uint8_t** ptr) {
         if (ptr) {
-            free(*ptr);
+            free(*ptr); // NOSONAR cpp:S1231 - allocated by efivar with malloc
         }
     });
 
@@ -87,7 +87,7 @@ RetWithError<std::string> EFIVar::GetPartUUID(const std::string& efiVarName) con
         return {{}, AOS_ERROR_WRAP(Error(ErrorEnum::eNotFound))};
     }
 
-    const auto loadOpt = reinterpret_cast<efi_load_option*>(static_cast<uint8_t*>(data.data()));
+    const auto loadOpt = reinterpret_cast<efi_load_option*>(static_cast<uint8_t*>(data.data())); // NOSONAR cpp:S3630
     const auto len     = efi_loadopt_pathlen(loadOpt, data.size());
     auto       dpData  = efi_loadopt_path(loadOpt, data.size());
 
@@ -108,7 +108,7 @@ RetWithError<std::string> EFIVar::GetPartUUID(const std::string& efiVarName) con
         }
 
         if (type == EFIDP_MEDIA_TYPE && subType == EFIDP_MEDIA_HD) {
-            const auto dpHD = reinterpret_cast<const efidp_hd*>(next);
+            const auto dpHD = reinterpret_cast<const efidp_hd*>(next); // NOSONAR cpp:S3630 - efivar C API
 
             if (dpHD->signature_type != cHDSignatureGUIDType) {
                 continue;
@@ -116,7 +116,7 @@ RetWithError<std::string> EFIVar::GetPartUUID(const std::string& efiVarName) con
 
             char* uuidStr = nullptr;
 
-            if (const auto guid = reinterpret_cast<const efi_guid_t*>(&dpHD->signature[0]);
+            if (const auto guid = reinterpret_cast<const efi_guid_t*>(&dpHD->signature[0]); // NOSONAR cpp:S3630
                 !efi_guid_to_str(guid, &uuidStr)) {
                 return {{}, AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, strerror(errno)))};
             }
@@ -169,16 +169,22 @@ Error EFIVar::CreateBootEntry(
 
     auto bootVarName = CreateBootVariableName(bootID);
 
-    auto efiLoadOptSize = efi_loadopt_create(nullptr, 0, 1, reinterpret_cast<efidp>(efiDP.data()), efiDP.size(),
-        reinterpret_cast<unsigned char*>(bootVarName.data()), nullptr, 0);
+    auto efiLoadOptSize
+        = efi_loadopt_create(nullptr, 0, 1, reinterpret_cast<efidp>(efiDP.data()), // NOSONAR cpp:S3630 - efivar C API
+            efiDP.size(),
+            reinterpret_cast<unsigned char*>(bootVarName.data()), // NOSONAR cpp:S3630 - efivar C API
+            nullptr, 0);
     if (efiLoadOptSize < 0) {
         return AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, strerror(errno)));
     }
 
     std::vector<uint8_t> efiLoadOpt(static_cast<size_t>(efiLoadOptSize));
 
-    if (efi_loadopt_create(efiLoadOpt.data(), efiLoadOpt.size(), 1, reinterpret_cast<efidp>(efiDP.data()), efiDP.size(),
-            reinterpret_cast<unsigned char*>(bootVarName.data()), nullptr, 0)
+    if (efi_loadopt_create(efiLoadOpt.data(), efiLoadOpt.size(), 1,
+            reinterpret_cast<efidp>(efiDP.data()), // NOSONAR cpp:S3630 - efivar C API
+            efiDP.size(),
+            reinterpret_cast<unsigned char*>(bootVarName.data()), // NOSONAR cpp:S3630 - efivar C API
+            nullptr, 0)
         < 0) {
         return AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, strerror(errno)));
     }

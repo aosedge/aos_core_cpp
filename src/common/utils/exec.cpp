@@ -122,7 +122,7 @@ Error CheckExitCode(int rc, std::string_view output, const std::initializer_list
 RetWithError<std::string> ExecCommand(
     const std::vector<std::string>& args, const std::initializer_list<int>& expectedExitCodes)
 {
-    int pipeFDs[2] = {};
+    int pipeFDs[2] = {}; // NOSONAR cpp:M23_356 - pipe() C API
 
     if (pipe(pipeFDs) != 0) {
         return {"", Error(ErrorEnum::eRuntime, "can't create pipe")};
@@ -158,7 +158,7 @@ RetWithError<std::string> ExecCommand(
     constexpr int cPollTimeoutMs = 20;
 
     std::string outStr;
-    char        buffer[1024] = {};
+    char        buffer[1024] = {}; // NOSONAR cpp:M23_356 - read() C API buffer
     int         status       = 0;
     bool        exited       = false;
 

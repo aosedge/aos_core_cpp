@@ -22,8 +22,16 @@ namespace aos::sm::networkmanager {
 
 namespace {
 
-const std::array<const char*, 10> cSkipNetworks {"127.0.0.0/8", "10.0.0.0/8", "192.168.0.0/16", "172.16.0.0/12",
-    "172.17.0.0/16", "172.18.0.0/16", "172.19.0.0/16", "172.20.0.0/14", "172.24.0.0/14", "172.28.0.0/14"};
+const std::array<const char*, 10> cSkipNetworks {"127.0.0.0/8", // NOSONAR cpp:S1313 - loopback address
+    "10.0.0.0/8", // NOSONAR cpp:S1313 - private network range
+    "192.168.0.0/16", // NOSONAR cpp:S1313 - private network range
+    "172.16.0.0/12", // NOSONAR cpp:S1313 - private network range
+    "172.17.0.0/16", // NOSONAR cpp:S1313 - private network range
+    "172.18.0.0/16", // NOSONAR cpp:S1313 - private network range
+    "172.19.0.0/16", // NOSONAR cpp:S1313 - private network range
+    "172.20.0.0/14", // NOSONAR cpp:S1313 - private network range
+    "172.24.0.0/14", // NOSONAR cpp:S1313 - private network range
+    "172.28.0.0/14"}; // NOSONAR cpp:S1313 - private network range
 
 bool HasPrefix(std::string_view s, std::string_view p)
 {
@@ -39,7 +47,7 @@ std::string SanitiseInstanceID(const String& instanceID)
     for (size_t i = 0; i < instanceID.Size(); ++i) {
         const auto c = instanceID[i];
 
-        if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') {
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') { // NOSONAR cpp:M23_404 - ASCII names only
             out += c;
         } else {
             out += '_';
@@ -83,7 +91,7 @@ Error TrafficMonitor::Start()
 
     return mTimer.Start(
         mUpdatePeriod,
-        [this](void*) {
+        [this](void*) { // NOSONAR cpp:S5008 - aos::Timer callback signature
             if (auto err = UpdateTrafficData(); err != ErrorEnum::eNone) {
                 LOG_ERR() << "Can't update traffic data" << Log::Field(err);
             }
@@ -119,7 +127,7 @@ Error TrafficMonitor::Stop()
     return ErrorEnum::eNone;
 }
 
-void TrafficMonitor::SetPeriod(TrafficPeriod period)
+void TrafficMonitor::SetPeriod(TrafficPeriod period) // NOSONAR cpp:S1238 - interface signature
 {
     std::unique_lock lock {mMutex};
 

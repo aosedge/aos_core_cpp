@@ -198,8 +198,8 @@ grpc::Status PublicMessageHandler::GetCertKey([[maybe_unused]] grpc::ServerConte
 
     response->set_storage_id(request->storage_id());
 
-    auto issuer
-        = Array<uint8_t> {reinterpret_cast<const uint8_t*>(request->issuer().c_str()), request->issuer().length()};
+    auto issuer = Array<uint8_t> {
+        reinterpret_cast<const uint8_t*>(request->issuer().c_str()), request->issuer().length()}; // NOSONAR cpp:S3630
 
     StaticArray<uint8_t, crypto::cSerialNumSize> serial;
 
