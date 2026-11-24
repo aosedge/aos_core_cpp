@@ -40,7 +40,7 @@ std::pair<uint32_t, int> ParseCIDRWithNetlink(const std::string& cidr)
         throw std::runtime_error("failed to get binary address from " + cidr);
     }
 
-    uint32_t IP = ntohl(*reinterpret_cast<uint32_t*>(addrData));
+    uint32_t IP = ntohl(*reinterpret_cast<uint32_t*>(addrData)); // NOSONAR cpp:S3630 - libnl C API
 
     int prefix = nl_addr_get_prefixlen(subnet);
 
@@ -114,7 +114,7 @@ std::deque<std::string> GenerateSubnetIPs(const std::string& cidr)
         throw std::runtime_error("failed to get binary address from " + cidr);
     }
 
-    uint32_t base      = ntohl(*reinterpret_cast<uint32_t*>(addrData));
+    uint32_t base      = ntohl(*reinterpret_cast<uint32_t*>(addrData)); // NOSONAR cpp:S3630 - libnl C API
     int      prefixLen = nl_addr_get_prefixlen(subnet);
     uint32_t mask      = prefixLen == 0 ? 0 : 0xFFFFFFFFU << (32 - prefixLen);
     uint32_t network   = base & mask;

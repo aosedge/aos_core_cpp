@@ -46,7 +46,7 @@ public:
      * @param provisioningMode Whether the node is in provisioning mode (uses insecure connection).
      * @return Error error code.
      */
-    Error Init(const config::IAMConfig& cfg, aos::iamclient::CertProviderItf& certProvider,
+    Error Init(const config::IAMConfig& cfg, aos::iamclient::CertProviderItf& certProvider, // NOSONAR cpp:S1242
         common::iamclient::TLSCredentialsItf& tlsCredentials, bool provisioningMode = false);
 
     /**

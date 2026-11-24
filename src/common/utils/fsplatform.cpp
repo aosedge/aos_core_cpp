@@ -76,8 +76,8 @@ Error FSPlatform::SetUserQuota(const String& path, uid_t uid, size_t quota) cons
     dq.dqb_bhardlimit = (quota + 1023) / 1024;
     dq.dqb_valid      = QIF_BLIMITS;
 
-    if (auto res
-        = quotactl(QCMD(Q_SETQUOTA, USRQUOTA), device.CStr(), static_cast<int>(uid), reinterpret_cast<char*>(&dq));
+    if (auto res = quotactl(QCMD(Q_SETQUOTA, USRQUOTA), device.CStr(), static_cast<int>(uid),
+            reinterpret_cast<char*>(&dq)); // NOSONAR cpp:S6022, cpp:S3630 - quotactl C API
         res == -1) {
         return AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, strerror(errno)));
     }

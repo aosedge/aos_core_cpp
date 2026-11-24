@@ -145,7 +145,7 @@ aos::RetWithError<Poco::Dynamic::Var> ReadJsonFromFile(const std::string& path)
 
     // The size error is not returned: if the file can't be accessed, ReadFile fails with the proper error.
     std::string content(ec ? 0 : size, '\0');
-    auto        buffer = Array<uint8_t>(reinterpret_cast<const uint8_t*>(content.data()), content.size());
+    auto buffer = Array<uint8_t>(reinterpret_cast<const uint8_t*>(content.data()), content.size()); // NOSONAR cpp:S3630
 
     if (auto err = fs::ReadFile(path.c_str(), buffer); !err.IsNone()) {
         return {{}, AOS_ERROR_WRAP(err)};

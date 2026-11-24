@@ -25,7 +25,7 @@ namespace {
  * Consts
  **********************************************************************************************************************/
 
-const char* const cBindEtcEntries[] = {"nsswitch.conf", "ssl"};
+const char* const cBindEtcEntries[] = {"nsswitch.conf", "ssl"}; // NOSONAR cpp:M23_356 - fixed list of bind entries
 
 } // namespace
 

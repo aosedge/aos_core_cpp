@@ -30,8 +30,8 @@ std::optional<PortRange> ParsePortRange(const std::string& value)
 {
     constexpr size_t cMaxPortDigits = 5;
 
-    uint32_t bound[2] {};
-    size_t   digits[2] {};
+    uint32_t bound[2] {}; // NOSONAR cpp:M23_356 - fixed-size range state
+    size_t   digits[2] {}; // NOSONAR cpp:M23_356 - fixed-size range state
     size_t   index = 0;
 
     for (const auto c : value) {

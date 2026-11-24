@@ -27,8 +27,8 @@ constexpr auto cDefaultUpdateItemTTL        = "30d";
 constexpr auto cDefaultRemoveOutdatedPeriod = "24h";
 constexpr auto cDefaultHealthCheckTimeout   = "35s";
 constexpr auto cDefaultCMReconnectTimeout   = "10s";
-const auto     cEmptyObject                 = Poco::makeShared<Poco::JSON::Object>();
-constexpr auto cResourceConfigFileName      = "/etc/aos/resources.cfg";
+const auto cEmptyObject = Poco::makeShared<Poco::JSON::Object>(); // NOSONAR cpp:M23_388 - constant empty JSON object
+constexpr auto cResourceConfigFileName = "/etc/aos/resources.cfg";
 
 namespace aos::sm::config {
 

@@ -57,7 +57,7 @@ public:
      * @param insecureConnection use insecure connection.
      * @return Error.
      */
-    Error Init(const std::string& iamProtectedServerURL, const std::string& iamPublicServerURL,
+    Error Init(const std::string& iamProtectedServerURL, const std::string& iamPublicServerURL, // NOSONAR cpp:S1242
         const std::string& certStorage, aos::common::iamclient::TLSCredentialsItf& tlsCredentials,
         const String& storageID, bool insecureConnection = false);
 

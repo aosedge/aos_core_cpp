@@ -34,7 +34,7 @@ public:
 
     static Array<const char* const> GetStrings()
     {
-        static const char* const sNames[] = {
+        static const char* const sNames[] /* NOSONAR cpp:M23_356 */ = {
             "active",
             "inactive",
             "failed",

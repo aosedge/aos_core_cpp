@@ -33,7 +33,7 @@ public:
 
     static aos::Array<const char* const> GetStrings()
     {
-        static const char* const sVISActionTypeStrings[] = {
+        static const char* const sVISActionTypeStrings[] /* NOSONAR cpp:M23_356 */ = {
             "get",
             "subscribe",
             "subscription",

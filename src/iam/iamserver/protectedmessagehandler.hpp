@@ -53,7 +53,7 @@ public:
      * @param provisionManager provision manager.
      * @param certLoader certificate loader.
      */
-    Error Init(NodeController& nodeController, aos::iamclient::IdentProviderItf& identProvider,
+    Error Init(NodeController& nodeController, aos::iamclient::IdentProviderItf& identProvider, // NOSONAR cpp:S1242
         iam::permhandler::PermHandlerItf& permHandler, iam::currentnode::CurrentNodeHandlerItf& currentNodeHandler,
         iam::nodemanager::NodeManagerItf& nodeManager, aos::iamclient::CertProviderItf& certProvider,
         iam::provisionmanager::ProvisionManagerItf& provisionManager, crypto::CertLoaderItf& certLoader);
@@ -64,7 +64,7 @@ public:
      * @param builder server builder.
      */
     // cppcheck-suppress duplInheritedMember
-    void RegisterServices(grpc::ServerBuilder& builder);
+    void RegisterServices(grpc::ServerBuilder& builder); // NOSONAR cpp:S1242 - extends the public handler
 
     // iamclient::NodeInfoListenerItf interface
     using PublicMessageHandler::OnNodeInfoChanged;
@@ -76,7 +76,7 @@ public:
      * Closes protected message handler.
      */
     // cppcheck-suppress duplInheritedMember
-    void Close();
+    void Close(); // NOSONAR cpp:S1242 - extends the public handler
 
 private:
     static constexpr auto cDefaultTimeout      = std::chrono::minutes(1);

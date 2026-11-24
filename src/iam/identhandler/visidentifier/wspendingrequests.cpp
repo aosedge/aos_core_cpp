@@ -24,7 +24,7 @@ RequestParams::RequestParams(const std::string& requestId)
 {
 }
 
-void RequestParams::SetResponse(const std::string& response)
+void RequestParams::SetResponse(const std::string& response) // NOSONAR cpp:S6009 - stored in std::string member
 {
     mResponse = response;
     mEvent.set();

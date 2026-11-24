@@ -55,7 +55,7 @@ using UniqueCache = std::unique_ptr<nl_cache, CacheDeleter>;
 
 // Casts a concrete libnl route object (qdisc/cls/act) to its rtnl_tc base.
 // Equivalent to libnl's TC_CAST macro but without a C-style cast.
-inline rtnl_tc* AsTC(void* obj)
+inline rtnl_tc* AsTC(void* obj) // NOSONAR cpp:S5008 - libnl object base cast
 {
     return static_cast<rtnl_tc*>(obj);
 }

@@ -26,7 +26,7 @@ constexpr auto cInstanceMark  = " # ";
  * Public
  **********************************************************************************************************************/
 
-Error DNSServer::Init(const std::string& networkID, const std::string& storageDir,
+Error DNSServer::Init(const std::string& networkID, const std::string& storageDir, // NOSONAR cpp:S6009
     aos::common::process::ProcessSpawnerItf& spawner, Poco::Process::PID pid)
 {
     mNetworkID  = networkID;
@@ -111,7 +111,7 @@ Error DNSServer::LoadHostsFile()
             continue;
         }
 
-        auto instanceID = line.substr(mark + std::strlen(cInstanceMark));
+        auto instanceID = line.substr(mark + std::strlen(cInstanceMark)); // NOSONAR cpp:S5813 - string literal
         if (instanceID.empty()) {
             continue;
         }

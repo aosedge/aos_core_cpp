@@ -38,7 +38,7 @@ static std::vector<ImageContent> GetChunkedFileContent(
     while (file) {
         ImageContent imageContent {requestID, relPath, partCounts, chunkNum, std::vector<uint8_t>(cChunkSize)};
 
-        file.read(reinterpret_cast<char*>(imageContent.mData.data()), cChunkSize);
+        file.read(reinterpret_cast<char*>(imageContent.mData.data()), cChunkSize); // NOSONAR cpp:S3630
         imageContent.mData.resize(static_cast<size_t>(file.gcount()));
 
         imageContents.push_back(std::move(imageContent));
