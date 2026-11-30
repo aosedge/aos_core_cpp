@@ -241,7 +241,7 @@ void AosCore::SetLogLevel(const LogLevel& level)
 
 Error AosCore::InitCertModules(const config::Config& config)
 {
-    LOG_DBG() << "Init cert modules: " << config.mCertModules.size();
+    LOG_DBG() << "Init cert modules" << Log::Field("count", config.mCertModules.size());
 
     size_t rootCertsModulesCount = 0;
 

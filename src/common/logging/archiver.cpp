@@ -32,7 +32,7 @@ Error Archiver::AddLog(const std::string& message)
             return err;
         }
 
-        LOG_DBG() << "Max part size reached: partCount=" << mPartCount;
+        LOG_DBG() << "Max part size reached" << Log::Field("partCount", mPartCount);
     }
 
     *mCompressionStream << message;
@@ -73,7 +73,7 @@ Error Archiver::SendLog(const String& correlationId)
         auto data = mLogStreams[i].str();
         auto part = i + 1;
 
-        LOG_DBG() << "Push log: part=" << part << ", size=" << data.size();
+        LOG_DBG() << "Push log" << Log::Field("part", part) << Log::Field("size", data.size());
 
         auto logPart = std::make_unique<PushLog>();
 
