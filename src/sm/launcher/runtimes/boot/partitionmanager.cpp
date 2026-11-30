@@ -105,9 +105,13 @@ Error PartitionManager::GetPartInfo(const std::string& partDevice, PartInfo& par
 
         if (std::string(tagType) == cTagTypeLabel) {
             partInfo.mLabel = tagValue;
-        } else if (std::string(tagType) == cTagTypeFSType) {
+        }
+
+        if (std::string(tagType) == cTagTypeFSType) {
             partInfo.mFSType = tagValue;
-        } else if (std::string(tagType) == cTagTypePartUUID) {
+        }
+
+        if (std::string(tagType) == cTagTypePartUUID) {
             partInfo.mPartUUID = tagValue;
         }
     }

@@ -1089,7 +1089,11 @@ Error NetworkManager::RemoveNode(const String& networkID, const String& nodeID, 
 
         (void)it->second.mHostInstances.erase(itHost);
 
-        if (it->second.mHostInstances.empty()) {
+        if (!it->second.mHostInstances.empty()) {
+            if (hadInstances && !HasInstances(it->second)) {
+                ScheduleNetworkRemoval(networkID.CStr());
+            }
+        } else {
             mIpSubnet.ReleaseIPNetPool(networkID.CStr());
 
             err = mStorage->RemoveNetwork(networkID);
@@ -1097,8 +1101,6 @@ Error NetworkManager::RemoveNode(const String& networkID, const String& nodeID, 
 
             (void)mNetworkStates.erase(it);
             (void)mRemovalDeadlines.erase(networkID.CStr());
-        } else if (hadInstances && !HasInstances(it->second)) {
-            ScheduleNetworkRemoval(networkID.CStr());
         }
 
         targets = std::move(nodeTargets);

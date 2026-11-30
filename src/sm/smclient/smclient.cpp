@@ -625,24 +625,45 @@ void SMClient::HandleIncomingMessages()
     while (mStream->Read(&incomingMsg)) {
         Error err;
 
-        if (incomingMsg.has_get_node_config_status()) {
+        switch (incomingMsg.SMIncomingMessage_case()) {
+        case smproto::SMIncomingMessages::kGetNodeConfigStatus:
             err = ProcessGetNodeConfigStatus();
-        } else if (incomingMsg.has_check_node_config()) {
+            break;
+
+        case smproto::SMIncomingMessages::kCheckNodeConfig:
             err = ProcessCheckNodeConfig(incomingMsg.check_node_config());
-        } else if (incomingMsg.has_set_node_config()) {
+            break;
+
+        case smproto::SMIncomingMessages::kSetNodeConfig:
             err = ProcessSetNodeConfig(incomingMsg.set_node_config());
-        } else if (incomingMsg.has_update_instances()) {
+            break;
+
+        case smproto::SMIncomingMessages::kUpdateInstances:
             err = ProcessUpdateInstances(incomingMsg.update_instances());
-        } else if (incomingMsg.has_system_log_request()) {
+            break;
+
+        case smproto::SMIncomingMessages::kSystemLogRequest:
             err = ProcessSystemLogRequest(incomingMsg.system_log_request());
-        } else if (incomingMsg.has_instance_log_request()) {
+            break;
+
+        case smproto::SMIncomingMessages::kInstanceLogRequest:
             err = ProcessInstanceLogRequest(incomingMsg.instance_log_request());
-        } else if (incomingMsg.has_instance_crash_log_request()) {
+            break;
+
+        case smproto::SMIncomingMessages::kInstanceCrashLogRequest:
             err = ProcessInstanceCrashLogRequest(incomingMsg.instance_crash_log_request());
-        } else if (incomingMsg.has_get_average_monitoring()) {
+            break;
+
+        case smproto::SMIncomingMessages::kGetAverageMonitoring:
             err = ProcessGetAverageMonitoring();
-        } else if (incomingMsg.has_connection_status()) {
+            break;
+
+        case smproto::SMIncomingMessages::kConnectionStatus:
             err = ProcessConnectionStatus(incomingMsg.connection_status());
+            break;
+
+        default:
+            break;
         }
 
         if (!err.IsNone()) {
@@ -1006,7 +1027,11 @@ void SMClient::ReadNetworkUpdates()
             }
 
             mNetworkUpdateHandler->OnPendingFirewallUpdate(mNodeID.c_str(), update);
-        } else if (notification.has_unit_networks_update()) {
+
+            continue;
+        }
+
+        if (notification.has_unit_networks_update()) {
             HandleUnitNetworksUpdate(notification.unit_networks_update());
         }
     }

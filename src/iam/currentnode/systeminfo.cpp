@@ -72,13 +72,21 @@ private:
             try {
                 if (keyValue.mKey == "physical id") {
                     physicalId = std::stoul(keyValue.mValue);
-                } else if (keyValue.mKey == "model name") {
+                }
+
+                if (keyValue.mKey == "model name") {
                     cpuInfo.mModelName = keyValue.mValue.c_str();
-                } else if (keyValue.mKey == "cpu cores") {
+                }
+
+                if (keyValue.mKey == "cpu cores") {
                     cpuInfo.mNumCores = std::stoul(keyValue.mValue);
-                } else if (keyValue.mKey == "siblings") {
+                }
+
+                if (keyValue.mKey == "siblings") {
                     cpuInfo.mNumThreads = std::stoul(keyValue.mValue);
-                } else if (keyValue.mKey == "cpu family") {
+                }
+
+                if (keyValue.mKey == "cpu family") {
                     cpuInfo.mArchInfo.mArchitecture = keyValue.mValue.c_str();
                 }
             } catch (...) {
