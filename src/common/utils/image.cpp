@@ -56,17 +56,17 @@ static void ValidateEncoded(const std::string& algorithm, const std::string& enc
 {
     auto it = cAnchoredEncodedRegexps.find(algorithm);
     if (it == cAnchoredEncodedRegexps.end()) {
-        throw std::runtime_error("Unsupported algorithm");
+        AOS_ERROR_THROW(ErrorEnum::eInvalidArgument, "Unsupported algorithm");
     }
 
     const std::regex& r = it->second;
 
     if (encoded.length() != 2 * GetDigestSize(algorithm)) {
-        throw std::runtime_error("Invalid encoded length");
+        AOS_ERROR_THROW(ErrorEnum::eInvalidArgument, "Invalid encoded length");
     }
 
     if (!std::regex_match(encoded, r)) {
-        throw std::runtime_error("Invalid encoded");
+        AOS_ERROR_THROW(ErrorEnum::eInvalidArgument, "Invalid encoded");
     }
 }
 

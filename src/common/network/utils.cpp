@@ -54,7 +54,7 @@ bool NetworkContainsIP(const std::string& networkCIDR, const std::string& ipAddr
     void* ipData      = nl_addr_get_binary_addr(ip);
 
     if (!networkData || !ipData) {
-        throw std::runtime_error("failed to get binary address");
+        AOS_ERROR_THROW(ErrorEnum::eFailed, "failed to get binary address");
     }
 
     uint32_t networkAddr = ntohl(*reinterpret_cast<uint32_t*>(networkData)); // NOSONAR cpp:S3630 - libnl C API
@@ -162,6 +162,8 @@ RetWithError<bool> CheckRouteOverlaps(const std::string& toCheck, const std::vec
                 return {true, ErrorEnum::eNone};
             }
         }
+    } catch (const common::utils::AosException& e) {
+        return {false, e.GetError()};
     } catch (const std::exception& e) {
         return {false, Error(ErrorEnum::eFailed, e.what())};
     }
