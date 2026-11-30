@@ -6,6 +6,7 @@
 
 #include <fstream>
 
+#include <common/utils/exception.hpp>
 #include <common/utils/json.hpp>
 #include <core/common/tools/logger.hpp>
 
@@ -32,7 +33,7 @@ Duration GetDuration(const common::utils::CaseInsensitiveObjectWrapper& object, 
 
     auto ret = common::utils::ParseDuration(value);
     if (!ret.mError.IsNone()) {
-        throw std::runtime_error("failed to parse " + key);
+        AOS_ERROR_THROW(ret.mError, "failed to parse " + key);
     }
 
     return ret.mValue;
@@ -131,6 +132,8 @@ RetWithError<Config> ParseConfig(const std::string& filename)
         config.mDownload      = ParseDownloader(object.GetObject("Downloader"));
         config.mIAMConfig     = ParseIAMConfig(object.GetObject("IAMConfig"));
         config.mLogConfig     = ParseLogProviderConfig(object);
+    } catch (const common::utils::AosException& e) {
+        return {config, e.GetError()};
     } catch (const std::exception& e) {
         return {config, Error(ErrorEnum::eFailed, e.what())};
     }

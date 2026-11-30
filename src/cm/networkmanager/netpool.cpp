@@ -13,6 +13,7 @@
 
 #include <common/network/netpools.hpp>
 #include <common/network/utils.hpp>
+#include <common/utils/exception.hpp>
 #include <core/common/tools/memory.hpp>
 
 #include "netpool.hpp"
@@ -37,7 +38,7 @@ std::pair<uint32_t, int> ParseCIDRWithNetlink(const std::string& cidr)
 
     void* addrData = nl_addr_get_binary_addr(subnet);
     if (!addrData) {
-        throw std::runtime_error("failed to get binary address from " + cidr);
+        AOS_ERROR_THROW(ErrorEnum::eFailed, "failed to get binary address from " + cidr);
     }
 
     uint32_t IP = ntohl(*reinterpret_cast<uint32_t*>(addrData)); // NOSONAR cpp:S3630 - libnl C API
@@ -86,7 +87,7 @@ std::vector<std::string> GetNetPools()
         auto [baseIP, basePrefix] = ParseCIDRWithNetlink(pool);
 
         if (size <= 0 || size < basePrefix) {
-            throw std::invalid_argument(
+            AOS_ERROR_THROW(ErrorEnum::eInvalidArgument,
                 "invalid pool size: " + std::to_string(size) + " for prefix " + std::to_string(basePrefix));
         }
 
@@ -111,7 +112,7 @@ std::deque<std::string> GenerateSubnetIPs(const std::string& cidr)
 
     void* addrData = nl_addr_get_binary_addr(subnet);
     if (!addrData) {
-        throw std::runtime_error("failed to get binary address from " + cidr);
+        AOS_ERROR_THROW(ErrorEnum::eFailed, "failed to get binary address from " + cidr);
     }
 
     uint32_t base      = ntohl(*reinterpret_cast<uint32_t*>(addrData)); // NOSONAR cpp:S3630 - libnl C API
@@ -122,7 +123,7 @@ std::deque<std::string> GenerateSubnetIPs(const std::string& cidr)
 
     uint32_t hostBits = broadcast - network;
     if (hostBits <= 2) {
-        throw std::runtime_error("invalid subnet CIDR: " + cidr);
+        AOS_ERROR_THROW(ErrorEnum::eInvalidArgument, "invalid subnet CIDR: " + cidr);
     }
 
     uint32_t count = hostBits - 2;
