@@ -687,7 +687,7 @@ void NetworkManager::ParseAllowConnection(
     AOS_ERROR_CHECK_AND_THROW(err, "error parsing allowed connection");
 
     if (connConf.Size() < 2) {
-        throw std::runtime_error("unsupported allowed connections format");
+        AOS_ERROR_THROW(ErrorEnum::eInvalidArgument, "unsupported allowed connections format");
     }
 
     target   = connConf[0].CStr();
@@ -695,7 +695,7 @@ void NetworkManager::ParseAllowConnection(
     protocol = "tcp";
 
     if (target.empty() || target.size() > cConnectionTargetLen) {
-        throw std::runtime_error("invalid allowed connection target");
+        AOS_ERROR_THROW(ErrorEnum::eInvalidArgument, "invalid allowed connection target");
     }
 
     if (connConf.Size() == cAllowedConnectionsExpectedLen) {
@@ -703,7 +703,7 @@ void NetworkManager::ParseAllowConnection(
     }
 
     if (!common::utils::ParsePortRange(port).has_value()) {
-        throw std::runtime_error("invalid allowed connection port");
+        AOS_ERROR_THROW(ErrorEnum::eInvalidArgument, "invalid allowed connection port");
     }
 }
 
@@ -890,7 +890,7 @@ uint64_t NetworkManager::GenerateVlanID()
         return vlanID;
     }
 
-    throw std::runtime_error("error generating vlan id");
+    AOS_ERROR_THROW(ErrorEnum::eFailed, "error generating vlan id");
 }
 
 bool NetworkManager::MigrateInstanceFromOtherNode(const InstanceIdent& instanceIdent, NetworkState& networkState,

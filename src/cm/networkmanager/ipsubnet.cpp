@@ -37,7 +37,7 @@ std::string IpSubnet::GetAvailableIP(const std::string& networkID)
 {
     auto it = mUsedIPSubnets.find(networkID);
     if (it == mUsedIPSubnets.end() || it->second.mIPs.empty()) {
-        throw std::runtime_error("no available IP for network " + networkID);
+        AOS_ERROR_THROW(ErrorEnum::eFailed, "no available IP for network " + networkID);
     }
 
     std::string ip = it->second.mIPs.front();
@@ -94,7 +94,7 @@ void IpSubnet::RemoveAllocatedSubnet(
 std::string IpSubnet::RequestIPNetPool(const std::string& networkID)
 {
     if (mPredefinedPrivateNetworks.empty()) {
-        throw std::runtime_error("no available subnet for network " + networkID);
+        AOS_ERROR_THROW(ErrorEnum::eFailed, "no available subnet for network " + networkID);
     }
 
     auto cidr = FindUnusedIPSubnet();
@@ -123,7 +123,7 @@ std::string IpSubnet::FindUnusedIPSubnet()
         }
     }
 
-    throw std::runtime_error("no available network");
+    AOS_ERROR_THROW(ErrorEnum::eFailed, "no available network");
 }
 
 } // namespace aos::cm::networkmanager
