@@ -237,7 +237,11 @@ void JournalAlerts::ProcessJournal()
             if (auto err = mSender->SendAlert(item); !err.IsNone()) {
                 LOG_ERR() << "Failed to send core alert" << Log::Field(err);
             }
-        } else if (auto systemAlert = GetSystemAlert(entry); systemAlert.has_value()) {
+
+            continue;
+        }
+
+        if (auto systemAlert = GetSystemAlert(entry); systemAlert.has_value()) {
             item.SetValue<SystemAlert>(*systemAlert);
 
             if (auto err = mSender->SendAlert(item); !err.IsNone()) {

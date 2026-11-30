@@ -1491,10 +1491,12 @@ Error RootfsRuntime::PrepareUpdate(const InstanceInfo& instance)
     if (!err.IsNone()) {
         // The pending instance is kept if the state file can't be removed: the update stays tracked and is processed
         // on next start.
-        if (auto clearErr = ClearUpdateArtifacts(); !clearErr.IsNone()) {
+        if (auto clearErr = ClearUpdateArtifacts(); clearErr.IsNone()) {
+            if (auto removeErr = RemovePending(); !removeErr.IsNone()) {
+                LOG_ERR() << "Can't remove pending instance" << Log::Field(removeErr);
+            }
+        } else {
             LOG_ERR() << "Failed to clear update artifacts" << Log::Field(clearErr);
-        } else if (auto removeErr = RemovePending(); !removeErr.IsNone()) {
-            LOG_ERR() << "Can't remove pending instance" << Log::Field(removeErr);
         }
 
         // The previous prepared update is kept if its state file can't be removed.

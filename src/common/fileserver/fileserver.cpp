@@ -337,7 +337,11 @@ void Fileserver::FileRequestHandler::HandleReadError(
 
     if (!response.sent()) {
         SendStatus(response, StatusFromErrno(err));
-    } else if (IsIntegrityError(err)) {
+
+        return;
+    }
+
+    if (IsIntegrityError(err)) {
         mBrokenFiles->Mark(path, st.st_mtim);
     }
 }

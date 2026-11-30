@@ -141,20 +141,80 @@ void AppendRuleExpr(std::ostringstream& buf, const FWRule& rule)
     }
 }
 
-bool ParseRuleLine(const std::string& line, FWListedRule& out)
+void ParseProtoAndPort(const std::string& line, FWRule& rule)
 {
-    static const std::regex ctStateRe(R"(ct\s+state\s+([a-z,]+))");
-    static const std::regex saddrRe(R"(ip\s+saddr\s+(\S+))");
-    static const std::regex daddrRe(R"(ip\s+daddr\s+(\S+))");
     static const std::regex dportRe(R"((tcp|udp)\s+dport\s+(\d+)(?:-(\d+))?)");
     static const std::regex protoRe(R"(\b(tcp|udp)\b)");
-    static const std::regex oifnameRe(R"rx(oifname\s+(!=\s+)?"([^"]+)")rx");
-    static const std::regex counterRe(R"(counter\s+packets\s+(\d+)\s+bytes\s+(\d+))");
+
+    std::smatch m;
+
+    if (std::regex_search(line, m, dportRe)) {
+        rule.mProto   = m[1];
+        rule.mDstPort = static_cast<uint16_t>(std::stoul(m[2]));
+
+        if (m[3].matched) {
+            rule.mDstPortEnd = static_cast<uint16_t>(std::stoul(m[3]));
+        }
+
+        return;
+    }
+
+    if (std::regex_search(line, m, protoRe)) {
+        rule.mProto = m[1];
+    }
+}
+
+bool ParseAction(const std::string& line, FWRule& rule)
+{
     static const std::regex jumpRe(R"(\bjump\s+(\S+))");
     static const std::regex masqueradeRe(R"(\bmasquerade\b)");
     static const std::regex acceptRe(R"(\baccept\b)");
     static const std::regex dropRe(R"(\bdrop\b)");
     static const std::regex returnRe(R"(\breturn\b)");
+
+    std::smatch m;
+
+    if (std::regex_search(line, m, jumpRe)) {
+        rule.mAction     = FWActionEnum::eJump;
+        rule.mJumpTarget = m[1];
+
+        return true;
+    }
+
+    if (std::regex_search(line, m, masqueradeRe)) {
+        rule.mAction = FWActionEnum::eMasquerade;
+
+        return true;
+    }
+
+    if (std::regex_search(line, m, acceptRe)) {
+        rule.mAction = FWActionEnum::eAccept;
+
+        return true;
+    }
+
+    if (std::regex_search(line, m, dropRe)) {
+        rule.mAction = FWActionEnum::eDrop;
+
+        return true;
+    }
+
+    if (std::regex_search(line, m, returnRe)) {
+        rule.mAction = FWActionEnum::eReturn;
+
+        return true;
+    }
+
+    return false;
+}
+
+bool ParseRuleLine(const std::string& line, FWListedRule& out)
+{
+    static const std::regex ctStateRe(R"(ct\s+state\s+([a-z,]+))");
+    static const std::regex saddrRe(R"(ip\s+saddr\s+(\S+))");
+    static const std::regex daddrRe(R"(ip\s+daddr\s+(\S+))");
+    static const std::regex oifnameRe(R"rx(oifname\s+(!=\s+)?"([^"]+)")rx");
+    static const std::regex counterRe(R"(counter\s+packets\s+(\d+)\s+bytes\s+(\d+))");
     static const std::regex handleRe(R"(#\s+handle\s+(\d+))");
 
     std::smatch m;
@@ -171,16 +231,7 @@ bool ParseRuleLine(const std::string& line, FWListedRule& out)
         out.mRule.mDstAddr = m[1];
     }
 
-    if (std::regex_search(line, m, dportRe)) {
-        out.mRule.mProto   = m[1];
-        out.mRule.mDstPort = static_cast<uint16_t>(std::stoul(m[2]));
-
-        if (m[3].matched) {
-            out.mRule.mDstPortEnd = static_cast<uint16_t>(std::stoul(m[3]));
-        }
-    } else if (std::regex_search(line, m, protoRe)) {
-        out.mRule.mProto = m[1];
-    }
+    ParseProtoAndPort(line, out.mRule);
 
     if (std::regex_search(line, m, oifnameRe)) {
         out.mRule.mOIFNeg  = m[1].matched;
@@ -193,25 +244,7 @@ bool ParseRuleLine(const std::string& line, FWListedRule& out)
         out.mBytes         = std::stoull(m[2]);
     }
 
-    bool actionFound = false;
-
-    if (std::regex_search(line, m, jumpRe)) {
-        out.mRule.mAction     = FWActionEnum::eJump;
-        out.mRule.mJumpTarget = m[1];
-        actionFound           = true;
-    } else if (std::regex_search(line, m, masqueradeRe)) {
-        out.mRule.mAction = FWActionEnum::eMasquerade;
-        actionFound       = true;
-    } else if (std::regex_search(line, m, acceptRe)) {
-        out.mRule.mAction = FWActionEnum::eAccept;
-        actionFound       = true;
-    } else if (std::regex_search(line, m, dropRe)) {
-        out.mRule.mAction = FWActionEnum::eDrop;
-        actionFound       = true;
-    } else if (std::regex_search(line, m, returnRe)) {
-        out.mRule.mAction = FWActionEnum::eReturn;
-        actionFound       = true;
-    }
+    const auto actionFound = ParseAction(line, out.mRule);
 
     if (!std::regex_search(line, m, handleRe)) {
         return false;

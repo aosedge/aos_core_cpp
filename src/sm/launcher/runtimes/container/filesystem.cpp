@@ -242,7 +242,9 @@ Error FileSystem::CreateMountPoints(const std::string& mountPointDir, const std:
         for (const auto& mount : mounts) {
             if (mount.mType == "proc" || mount.mType == "tmpfs" || mount.mType == "sysfs") {
                 CreateMountPoint(mountPointDir, mount, true);
-            } else if (mount.mType == "bind") {
+            }
+
+            if (mount.mType == "bind") {
                 CreateMountPoint(mountPointDir, mount, fs::is_directory(mount.mSource.CStr()));
             }
         }
