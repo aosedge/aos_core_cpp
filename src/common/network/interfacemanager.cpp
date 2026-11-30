@@ -635,7 +635,8 @@ Error InterfaceManager::CreateVlan(const String& name, uint64_t vlanId, const St
         return Error(ErrorEnum::eFailed, "random generator is not initialized");
     }
 
-    LOG_DBG() << "Create vlan: name=" << name << ", vlanId=" << vlanId << ", master=" << master;
+    LOG_DBG() << "Create vlan" << Log::Field("name", name) << Log::Field("vlanId", vlanId)
+              << Log::Field("master", master);
 
     auto [parentIndex, err] = GetMasterInterfaceIndex();
     if (!err.IsNone()) {
