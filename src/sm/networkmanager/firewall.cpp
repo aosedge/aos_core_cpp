@@ -778,7 +778,9 @@ Error Firewall::FlushBatch()
 
         if (rule.mAction == nftables::FWActionEnum::eJump) {
             handles[rule.mDstAddr.empty() ? cEgressHandleIndex : cIngressHandleIndex] = entry.mHandle;
-        } else if (rule.mAction == nftables::FWActionEnum::eAccept) {
+        }
+
+        if (rule.mAction == nftables::FWActionEnum::eAccept) {
             handles[rule.mDstAddr.empty() ? cAcceptOutHandleIndex : cAcceptInHandleIndex] = entry.mHandle;
         }
     }

@@ -195,13 +195,21 @@ RetWithError<size_t> NodeMonitoringProvider::GetSystemRAMUsage()
 
             if (name == "MemTotal") {
                 totalRAM = value;
-            } else if (name == "MemFree") {
+            }
+
+            if (name == "MemFree") {
                 freeRAM = value;
-            } else if (name == "Buffers") {
+            }
+
+            if (name == "Buffers") {
                 buffers = value;
-            } else if (name == "Cached") {
+            }
+
+            if (name == "Cached") {
                 cached = value;
-            } else if (name == "SReclaimable") {
+            }
+
+            if (name == "SReclaimable") {
                 sReclaimable = value;
             }
         }
