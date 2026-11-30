@@ -168,7 +168,7 @@ void PocoWSClient::AsyncSendMessage(const ByteArray& message)
         const int len = mWebSocket->sendFrame(
             &message.front(), static_cast<int>(message.size()), Poco::Net::WebSocket::FRAME_TEXT);
 
-        LOG_DBG() << "Sent " << len << "/" << message.size() << " bytes.";
+        LOG_DBG() << "Sent frame" << Log::Field("len", len) << Log::Field("size", message.size());
     } catch (const std::exception& e) {
         mWSClientErrorEvent.Set(WSClientEvent::EventEnum::FAILED, e.what());
 

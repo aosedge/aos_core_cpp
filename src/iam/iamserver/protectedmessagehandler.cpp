@@ -492,8 +492,8 @@ grpc::Status ProtectedMessageHandler::RegisterInstance([[maybe_unused]] grpc::Se
     Error      err         = ErrorEnum::eNone;
     const auto aosInstance = common::pbconvert::ConvertToAos(request->instance());
 
-    LOG_DBG() << "Process register instance: itemID=" << aosInstance.mItemID << ", subjectID=" << aosInstance.mSubjectID
-              << ", instance=" << aosInstance.mInstance;
+    LOG_DBG() << "Process register instance" << Log::Field("itemID", aosInstance.mItemID)
+              << Log::Field("subjectID", aosInstance.mSubjectID) << Log::Field("instance", aosInstance.mInstance);
 
     // Convert permissions
     auto aosPermissions = std::make_unique<StaticArray<FunctionServicePermissions, cMaxNumUpdateItems>>();
@@ -536,8 +536,8 @@ grpc::Status ProtectedMessageHandler::UnregisterInstance([[maybe_unused]] grpc::
 {
     const auto instance = common::pbconvert::ConvertToAos(request->instance());
 
-    LOG_DBG() << "Process unregister instance: serviceID=" << instance.mItemID << ", subjectID=" << instance.mSubjectID
-              << ", instance=" << instance.mInstance;
+    LOG_DBG() << "Process unregister instance" << Log::Field("serviceID", instance.mItemID)
+              << Log::Field("subjectID", instance.mSubjectID) << Log::Field("instance", instance.mInstance);
 
     if (auto err = GetPermHandler()->UnregisterInstance(instance); !err.IsNone()) {
         LOG_ERR() << "Unregister instance failed: error=" << err;
