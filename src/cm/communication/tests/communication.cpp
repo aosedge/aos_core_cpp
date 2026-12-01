@@ -1183,13 +1183,15 @@ TEST_F(CMCommunicationTest, SendStateRequest)
         = std::regex(R"(^\{"header":\{"version":7,"systemId":"test_system_id","createdAt":"[^"]+",)"
                      R"("txn":"fb6e8461-2601-4f9a-8957-7ab4e52f304c"\},)"
                      R"("data":\{"messageType":"stateRequest","item":\{"id":""\},)"
-                     R"("subject":\{"id":""\},"instance":0,"default":false\}\}$)");
+                     R"("subject":\{"id":""\},"instance":0,"version":"1.0.0","default":false\}\}$)");
 
     SubscribeAndWaitConnected();
 
     mUUIDProvider.SetUUID("fb6e8461-2601-4f9a-8957-7ab4e52f304c");
 
     auto request = std::make_unique<StateRequest>();
+
+    request->mVersion = "1.0.0";
 
     auto err = mCommunication.SendStateRequest(*request);
     EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
@@ -1267,13 +1269,15 @@ TEST_F(CMCommunicationTest, SendNewState)
         = std::regex(R"(^\{"header":\{"version":7,"systemId":"test_system_id","createdAt":"[^"]+",)"
                      R"("txn":"fb6e8461-2601-4f9a-8957-7ab4e52f304c"\},)"
                      R"("data":\{"messageType":"newState","item":\{"id":""\},)"
-                     R"("subject":\{"id":""\},"instance":0,"stateChecksum":"","state":""\}\}$)");
+                     R"("subject":\{"id":""\},"instance":0,"version":"1.0.0","stateChecksum":"","state":""\}\}$)");
 
     SubscribeAndWaitConnected();
 
     mUUIDProvider.SetUUID("fb6e8461-2601-4f9a-8957-7ab4e52f304c");
 
     auto state = std::make_unique<NewState>();
+
+    state->mVersion = "1.0.0";
 
     auto err = mCommunication.SendNewState(*state);
     EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);

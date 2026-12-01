@@ -35,6 +35,9 @@ Error FromJSON(const common::utils::CaseInsensitiveObjectWrapper& json, StateAcc
         auto err = FromJSON(json, static_cast<InstanceIdent&>(state));
         AOS_ERROR_CHECK_AND_THROW(err, "can't parse instance ident");
 
+        err = state.mVersion.Assign(json.GetValue<std::string>("version", "").c_str());
+        AOS_ERROR_CHECK_AND_THROW(err, "can't parse version");
+
         err = FromJSON(json, static_cast<Protocol&>(state));
         AOS_ERROR_CHECK_AND_THROW(err, "can't parse correlation ID");
 
@@ -58,6 +61,9 @@ Error FromJSON(const common::utils::CaseInsensitiveObjectWrapper& json, UpdateSt
     try {
         auto err = FromJSON(json, static_cast<InstanceIdent&>(state));
         AOS_ERROR_CHECK_AND_THROW(err, "can't parse instance ident");
+
+        err = state.mVersion.Assign(json.GetValue<std::string>("version", "").c_str());
+        AOS_ERROR_CHECK_AND_THROW(err, "can't parse version");
 
         err = FromJSON(json, static_cast<Protocol&>(state));
         AOS_ERROR_CHECK_AND_THROW(err, "can't parse correlation ID");
@@ -87,6 +93,8 @@ Error ToJSON(const NewState& state, Poco::JSON::Object& json)
         err = ToJSON(static_cast<const InstanceIdent&>(state), json);
         AOS_ERROR_CHECK_AND_THROW(err, "can't convert instance ident to JSON");
 
+        json.set("version", state.mVersion.CStr());
+
         StaticString<2 * crypto::cSHA256Size> checksumStr;
 
         err = checksumStr.ByteArrayToHex(state.mChecksum);
@@ -113,6 +121,8 @@ Error ToJSON(const StateRequest& state, Poco::JSON::Object& json)
 
         err = ToJSON(static_cast<const InstanceIdent&>(state), json);
         AOS_ERROR_CHECK_AND_THROW(err, "can't convert instance ident to JSON");
+
+        json.set("version", state.mVersion.CStr());
 
         json.set("default", state.mDefault);
     } catch (const std::exception& e) {
