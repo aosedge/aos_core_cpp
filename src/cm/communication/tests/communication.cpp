@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <future>
+#include <mutex>
 #include <regex>
 #include <thread>
 
@@ -496,6 +497,172 @@ TEST_F(CMCommunicationTest, ReconnectOnSendFailure)
 
     err = mConnectionSubscriberStub.WaitEvent(cDisconnectedEvent);
     EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(CMCommunicationTest, OnDisconnectIsNotCalledUnderCommunicationLock)
+{
+    // Subscriber takes its own mutex in OnDisconnect(), as the alerts module does. While OnDisconnect() waits for
+    // that mutex, sending to the cloud must not be blocked: otherwise a subscriber that sends under its own mutex
+    // (alerts timer -> SendAlerts()) deadlocks with OnDisconnect().
+    class LockingSubscriber : public cloudconnection::ConnectionListenerItf {
+    public:
+        void OnConnect() override { }
+
+        void OnDisconnect() override
+        {
+            if (!mEntered.exchange(true)) {
+                mEnteredPromise.set_value();
+            }
+
+            std::lock_guard lock {mMutex};
+        }
+
+        std::mutex         mMutex;
+        std::atomic_bool   mEntered {};
+        std::promise<void> mEnteredPromise;
+    } subscriber;
+
+    SubscribeAndWaitConnected();
+
+    mUUIDProvider.SetUUID("fb6e8461-2601-4f9a-8957-7ab4e52f304c");
+
+    auto err = mCommunication.SubscribeListener(subscriber);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    std::unique_lock subscriberLock {subscriber.mMutex};
+
+    // Release the subscriber and unsubscribe on every exit path: subscriber is a local object.
+    struct Cleanup {
+        Communication&                          communication;
+        cloudconnection::ConnectionListenerItf& listener;
+        std::unique_lock<std::mutex>&           lock;
+
+        ~Cleanup()
+        {
+            if (lock.owns_lock()) {
+                lock.unlock();
+            }
+
+            communication.UnsubscribeListener(listener);
+        }
+    } cleanup {mCommunication, subscriber, subscriberLock};
+
+    StopHTTPServer();
+
+    ASSERT_EQ(subscriber.mEnteredPromise.get_future().wait_for(std::chrono::seconds(15)), std::future_status::ready);
+
+    auto send = std::async(std::launch::async, [this] {
+        auto alerts = std::make_unique<Alerts>();
+
+        return mCommunication.SendAlerts(*alerts);
+    });
+
+    const auto status = send.wait_for(std::chrono::seconds(5));
+
+    subscriberLock.unlock();
+
+    EXPECT_EQ(status, std::future_status::ready) << "Sending is blocked while OnDisconnect() is in progress";
+
+    err = send.get();
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = mConnectionSubscriberStub.WaitEvent(cDisconnectedEvent, std::chrono::seconds(15));
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    StartHTTPServer();
+
+    err = mConnectionSubscriberStub.WaitEvent(cConnectedEvent, std::chrono::seconds(30));
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(CMCommunicationTest, NoDeadlockWhenSubscriberSendsDuringConnectionLoss)
+{
+    // Reproduces EPMPAOS-7707: a sender thread holds the subscriber mutex while sending to the cloud (alerts timer),
+    // and the subscriber takes the same mutex in OnDisconnect(). Losing the connection while the sender is active
+    // must not deadlock. OnDisconnect() waits with a timeout to report the deadlock instead of hanging the test.
+    class SendingSubscriber : public cloudconnection::ConnectionListenerItf {
+    public:
+        void OnConnect() override { }
+
+        void OnDisconnect() override
+        {
+            mDisconnectCount++;
+
+            std::unique_lock lock {mMutex, std::defer_lock};
+
+            if (!lock.try_lock_for(std::chrono::seconds(5))) {
+                mDeadlock = true;
+            }
+        }
+
+        std::timed_mutex mMutex;
+        std::atomic_bool mDeadlock {};
+        std::atomic_int  mDisconnectCount {};
+    } subscriber;
+
+    SubscribeAndWaitConnected();
+
+    mUUIDProvider.SetUUID("fb6e8461-2601-4f9a-8957-7ab4e52f304c");
+
+    auto err = mCommunication.SubscribeListener(subscriber);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    std::atomic_bool sending {true};
+
+    std::thread sender([this, &sending, &subscriber] {
+        auto alerts = std::make_unique<Alerts>();
+
+        while (sending) {
+            {
+                std::lock_guard lock {subscriber.mMutex};
+
+                mCommunication.SendAlerts(*alerts);
+            }
+
+            mCloudReceivedMessages.Pop(std::chrono::milliseconds(20));
+        }
+    });
+
+    // Stop the sender and unsubscribe on every exit path: both refer to local objects.
+    struct Cleanup {
+        Communication&                          communication;
+        cloudconnection::ConnectionListenerItf& listener;
+        std::atomic_bool&                       sending;
+        std::thread&                            thread;
+
+        ~Cleanup()
+        {
+            sending = false;
+
+            if (thread.joinable()) {
+                thread.join();
+            }
+
+            communication.UnsubscribeListener(listener);
+        }
+    } cleanup {mCommunication, subscriber, sending, sender};
+
+    StopHTTPServer();
+
+    err = mConnectionSubscriberStub.WaitEvent(cDisconnectedEvent, std::chrono::seconds(15));
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    StartHTTPServer();
+
+    err = mConnectionSubscriberStub.WaitEvent(cConnectedEvent, std::chrono::seconds(30));
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    sending = false;
+    sender.join();
+
+    EXPECT_FALSE(subscriber.mDeadlock) << "OnDisconnect() is called under the Communication lock";
+    EXPECT_EQ(subscriber.mDisconnectCount, 1) << "OnDisconnect() must be called once per lost connection";
+
+    err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
 }
 
 TEST_F(CMCommunicationTest, SubscribeUnsubscribe)
