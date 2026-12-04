@@ -55,6 +55,7 @@ TEST_F(CloudProtocolState, StateAcceptance)
         },
         "correlationId": "correlation1",
         "instance": "10",
+        "version": "1.0.0",
         "checksum": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
         "result": "accepted",
         "reason": "All good"
@@ -74,12 +75,48 @@ TEST_F(CloudProtocolState, StateAcceptance)
     EXPECT_EQ(state->mItemID, "item1");
     EXPECT_EQ(state->mSubjectID, "subject1");
     EXPECT_EQ(state->mInstance, 10);
+    EXPECT_STREQ(state->mVersion.CStr(), "1.0.0");
     EXPECT_EQ(state->mChecksum, ToByteArray("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"));
     EXPECT_EQ(state->mResult.GetValue(), StateResultEnum::eAccepted);
     EXPECT_STREQ(state->mReason.CStr(), "All good");
 }
 
 TEST_F(CloudProtocolState, UpdateState)
+{
+    const auto cJSON = R"({
+        "item": {
+            "id": "item1"
+        },
+        "subject": {
+            "id": "subject1"
+        },
+        "correlationId": "correlation1",
+        "instance": "10",
+        "version": "1.0.0",
+        "stateChecksum": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "state": "test"
+    })";
+
+    auto [jsonVar, err] = common::utils::ParseJson(cJSON);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    auto wrapper = common::utils::CaseInsensitiveObjectWrapper(jsonVar);
+
+    auto state = std::make_unique<UpdateState>();
+
+    err = FromJSON(wrapper, *state);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(state->mCorrelationID, "correlation1");
+    EXPECT_EQ(state->mItemID, "item1");
+    EXPECT_EQ(state->mSubjectID, "subject1");
+    EXPECT_EQ(state->mInstance, 10);
+    EXPECT_STREQ(state->mVersion.CStr(), "1.0.0");
+    EXPECT_STREQ(state->mState.CStr(), "test");
+    EXPECT_EQ(state->mChecksum, ToByteArray("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"));
+}
+
+TEST_F(CloudProtocolState, UpdateStateWithoutVersion)
 {
     const auto cJSON = R"({
         "item": {
@@ -104,19 +141,15 @@ TEST_F(CloudProtocolState, UpdateState)
     err = FromJSON(wrapper, *state);
     ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
 
-    EXPECT_EQ(state->mCorrelationID, "correlation1");
     EXPECT_EQ(state->mItemID, "item1");
-    EXPECT_EQ(state->mSubjectID, "subject1");
-    EXPECT_EQ(state->mInstance, 10);
-    EXPECT_STREQ(state->mState.CStr(), "test");
-    EXPECT_EQ(state->mChecksum, ToByteArray("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"));
+    EXPECT_TRUE(state->mVersion.IsEmpty());
 }
 
 TEST_F(CloudProtocolState, NewState)
 {
     const auto cExpectedJSON
         = R"({"messageType":"newState","correlationId":"correlation1","item":{"id":"item1"},"subject":{"id":"subject1"},)"
-          R"("instance":10,"stateChecksum":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",)"
+          R"("instance":10,"version":"1.0.0","stateChecksum":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",)"
           R"("state":"test"})";
 
     auto state            = std::make_unique<NewState>();
@@ -124,6 +157,7 @@ TEST_F(CloudProtocolState, NewState)
     state->mItemID        = "item1";
     state->mSubjectID     = "subject1";
     state->mInstance      = 10;
+    state->mVersion       = "1.0.0";
     state->mChecksum      = ToByteArray("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08");
     state->mState         = "test";
 
@@ -139,13 +173,14 @@ TEST_F(CloudProtocolState, StateRequest)
 {
     const auto cExpectedJSON
         = R"({"messageType":"stateRequest","correlationId":"correlation1","item":{"id":"item1"},"subject":{"id":"subject1"},)"
-          R"("instance":10,"default":true})";
+          R"("instance":10,"version":"1.0.0","default":true})";
 
     auto state            = std::make_unique<StateRequest>();
     state->mCorrelationID = "correlation1";
     state->mItemID        = "item1";
     state->mSubjectID     = "subject1";
     state->mInstance      = 10;
+    state->mVersion       = "1.0.0";
     state->mDefault       = true;
 
     auto json = Poco::makeShared<Poco::JSON::Object>(Poco::JSON_PRESERVE_KEY_ORDER);
