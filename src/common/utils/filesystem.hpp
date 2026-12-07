@@ -8,6 +8,8 @@
 #ifndef AOS_COMMON_UTILS_FILESYSTEM_HPP_
 #define AOS_COMMON_UTILS_FILESYSTEM_HPP_
 
+#include <sys/stat.h>
+
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -88,6 +90,28 @@ RetWithError<std::string> GetMountPoint(const std::string& dir);
  * @return RetWithError<std::string>.
  */
 RetWithError<std::string> GetBlockDevice(const std::string& path);
+
+/**
+ * Reads file content.
+ *
+ * EIO and EBADMSG errors are returned as ErrorEnum::eIntegrity, ENOENT as ErrorEnum::eNotFound, any other errno as is.
+ *
+ * @param path file path.
+ * @return RetWithError<std::string>.
+ */
+RetWithError<std::string> ReadFile(const std::filesystem::path& path);
+
+/**
+ * Writes file content. The file is created if it doesn't exist and truncated otherwise.
+ *
+ * EIO and EBADMSG errors are returned as ErrorEnum::eIntegrity, ENOENT as ErrorEnum::eNotFound, any other errno as is.
+ *
+ * @param path file path.
+ * @param content file content.
+ * @param perm permissions of a created file.
+ * @return Error.
+ */
+Error WriteFile(const std::filesystem::path& path, const std::string& content, mode_t perm = S_IRUSR | S_IWUSR);
 
 /**
  * Syncs file or directory content to the storage.
