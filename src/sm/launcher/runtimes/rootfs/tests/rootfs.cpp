@@ -40,6 +40,7 @@
 #include <core/sm/tests/stubs/instancestatusreceiver.hpp>
 
 #include <common/utils/exception.hpp>
+#include <common/utils/filesystem.hpp>
 #include <common/utils/time.hpp>
 
 #include <sm/launcher/runtimes/rootfs/rootfs.hpp>
@@ -186,25 +187,6 @@ std::string CalculateSHA256(const std::filesystem::path& path)
     dos.close();
 
     return "sha256:" + Poco::DigestEngine::digestToHex(engine.digest());
-}
-
-std::string ReadFile(const std::filesystem::path& path)
-{
-    std::ifstream     file(path);
-    std::stringstream buffer;
-
-    buffer << file.rdbuf();
-
-    return buffer.str();
-}
-
-void WriteFile(const std::filesystem::path& path, const std::string& content = "")
-{
-    if (std::ofstream file(path); file.is_open()) {
-        file << content;
-    } else {
-        throw std::runtime_error("can't create file");
-    }
 }
 
 std::set<std::filesystem::path> GetWorkingDirFiles()
@@ -446,8 +428,8 @@ protected:
 
         ExpectUnitState(sm::utils::UnitStateEnum::eActive);
 
-        WriteFile(cVersionFile, R"(VERSION="1.0.0")");
-        WriteFile(cUpdateRootfsFile, "dummy rootfs content");
+        ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.0")").IsNone());
+        ASSERT_TRUE(common::utils::WriteFile(cUpdateRootfsFile, "dummy rootfs content").IsNone());
 
         mStorage.SetInstances({CreateCurrent()});
 
@@ -468,8 +450,9 @@ protected:
 
     void WriteState(const std::string& state, const std::string& reason = "")
     {
-        WriteFile(cStateFile, "state=" + state + "\ntype=full\nreason=" + reason + "\n");
-        WriteFile(cImageFile, "image");
+        ASSERT_TRUE(
+            common::utils::WriteFile(cStateFile, "state=" + state + "\ntype=full\nreason=" + reason + "\n").IsNone());
+        ASSERT_TRUE(common::utils::WriteFile(cImageFile, "image").IsNone());
     }
 
     static std::string ReadStateValue(const std::string& key)
@@ -656,9 +639,9 @@ TEST_F(RootfsRuntimeTest, NoUpdate)
 
 TEST_F(RootfsRuntimeTest, StaleArtifactsAreRemoved)
 {
-    WriteFile(cImageFile, "image");
-    WriteFile(cWorkingDir / "image.squashfs.tmp", "image");
-    WriteFile(cWorkingDir / "update_state.tmp", "state=confirmed");
+    ASSERT_TRUE(common::utils::WriteFile(cImageFile, "image").IsNone());
+    ASSERT_TRUE(common::utils::WriteFile(cWorkingDir / "image.squashfs.tmp", "image").IsNone());
+    ASSERT_TRUE(common::utils::WriteFile(cWorkingDir / "update_state.tmp", "state=confirmed").IsNone());
 
     InitAndStart();
 
@@ -723,14 +706,14 @@ TEST_F(RootfsRuntimeTest, StartFails)
     err = mRootfsRuntime.Start();
     EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
 
-    WriteFile(cVersionFile, "invalid");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, "invalid").IsNone());
 
     err = mRootfsRuntime.Start();
     EXPECT_TRUE(err.Is(ErrorEnum::eInvalidArgument)) << tests::utils::ErrorToStr(err);
 
     // Storage read error.
 
-    WriteFile(cVersionFile, R"(VERSION="1.0.0")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.0")").IsNone());
     mStorage.mFailRead = true;
 
     err = mRootfsRuntime.Start();
@@ -741,7 +724,7 @@ TEST_F(RootfsRuntimeTest, StartFails)
     // State file lookup error should not be treated as missing file. Self referencing symlink causes ELOOP.
 
     mStorage.SetInstances({CreateCurrent(), CreatePending()});
-    WriteFile(cImageFile, "image");
+    ASSERT_TRUE(common::utils::WriteFile(cImageFile, "image").IsNone());
     std::filesystem::create_symlink(cStateFile.filename(), cStateFile);
 
     err = mRootfsRuntime.Start();
@@ -771,7 +754,7 @@ TEST_F(RootfsRuntimeTest, StartInstance)
 
     EXPECT_EQ(GetWorkingDirFiles(), (std::set {cStateFile, cImageFile}));
     EXPECT_EQ(CalculateSHA256(cImageFile), CalculateSHA256(cUpdateRootfsFile));
-    EXPECT_EQ(ReadFile(cStateFile), "state=prepared\ntype=full\nreason=\n");
+    EXPECT_EQ(common::utils::ReadFile(cStateFile).mValue, "state=prepared\ntype=full\nreason=\n");
 
     const auto pending = mStorage.GetInstance("rootfsImageDigest");
 
@@ -897,7 +880,7 @@ TEST_F(RootfsRuntimeTest, StartInstanceInvalidImage)
     InitAndStart();
 
     // Leftovers of previous interrupted update should be removed.
-    WriteFile(cWorkingDir / "image.squashfs.tmp", "partial image");
+    ASSERT_TRUE(common::utils::WriteFile(cWorkingDir / "image.squashfs.tmp", "partial image").IsNone());
 
     for (const auto& testCase : cTestCases) {
         LOG_INF() << "Test case" << Log::Field("name", testCase.mName.c_str());
@@ -995,7 +978,7 @@ TEST_F(RootfsRuntimeTest, StartInstanceReplacesPendingUpdate)
 
     const auto cSecondFile = cTestDir / "rootfs.1.0.2";
 
-    WriteFile(cSecondFile, "rootfs image 2");
+    ASSERT_TRUE(common::utils::WriteFile(cSecondFile, "rootfs image 2").IsNone());
 
     const auto cSecondDigest = CalculateSHA256(cSecondFile);
 
@@ -1082,7 +1065,7 @@ TEST_F(RootfsRuntimeTest, StartInstanceFailsOnCleanupError)
     GetStatuses();
 
     std::filesystem::create_directories(cStateFile / "subdir");
-    WriteFile(cImageFile, "image");
+    ASSERT_TRUE(common::utils::WriteFile(cImageFile, "image").IsNone());
 
     auto status = std::make_unique<InstanceStatus>();
 
@@ -1093,7 +1076,7 @@ TEST_F(RootfsRuntimeTest, StartInstanceFailsOnCleanupError)
 
     EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
     EXPECT_EQ(GetWorkingDirFiles(), (std::set {cStateFile, cImageFile}));
-    EXPECT_EQ(ReadFile(cImageFile), "image");
+    EXPECT_EQ(common::utils::ReadFile(cImageFile).mValue, "image");
     EXPECT_FALSE(IsRebootRequested());
 
     Stop();
@@ -1165,7 +1148,7 @@ TEST_F(RootfsRuntimeTest, StartInstanceIsDeferredInTrialBoot)
 
     mStorage.SetInstances({CreateCurrent(), CreatePending()});
     WriteState("trial");
-    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.1")").IsNone());
 
     std::promise<void> checkPromise;
     auto               checkFuture = checkPromise.get_future().share();
@@ -1417,7 +1400,7 @@ TEST_F(RootfsRuntimeTest, PendingWithoutStateIsFailed)
     // Interrupted after the pending instance is stored but before the state file is created: the update didn't start.
 
     mStorage.SetInstances({CreateCurrent(), CreatePending()});
-    WriteFile(cImageFile, "image");
+    ASSERT_TRUE(common::utils::WriteFile(cImageFile, "image").IsNone());
 
     InitAndStart();
 
@@ -1533,7 +1516,7 @@ TEST_F(RootfsRuntimeTest, TrialIsConfirmed)
 {
     mStorage.SetInstances({CreateCurrent(), CreatePending()});
     WriteState("trial");
-    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.1")").IsNone());
 
     InitAndStart();
 
@@ -1553,7 +1536,7 @@ TEST_F(RootfsRuntimeTest, TrialIsConfirmed)
 
     Stop();
 
-    EXPECT_EQ(ReadFile(cStateFile), "state=confirmed\ntype=full\nreason=\n");
+    EXPECT_EQ(common::utils::ReadFile(cStateFile).mValue, "state=confirmed\ntype=full\nreason=\n");
     EXPECT_EQ(mStorage.GetInstance("updateManifestDigest")->mState, InstanceStateEnum::eActivating);
 
     // SM restart before reboot should not run health check again.
@@ -1576,7 +1559,7 @@ TEST_F(RootfsRuntimeTest, TrialIsRejected)
 {
     mStorage.SetInstances({CreateCurrent(), CreatePending()});
     WriteState("trial");
-    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.1")").IsNone());
 
     ExpectUnitState(sm::utils::UnitStateEnum::eFailed);
 
@@ -1709,7 +1692,7 @@ TEST_F(RootfsRuntimeTest, VerdictStoreErrorRequestsReboot)
 
     mStorage.SetInstances({CreateCurrent(), CreatePending()});
     WriteState("trial");
-    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.1")").IsNone());
 
     const auto cStateTmpPath = std::filesystem::canonical(cWorkingDir) / "update_state.tmp";
 
@@ -1733,7 +1716,7 @@ TEST_F(RootfsRuntimeTest, ConfirmStoreErrorRejectsUpdate)
 {
     mStorage.SetInstances({CreateCurrent(), CreatePending()});
     WriteState("trial");
-    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.1")").IsNone());
 
     const auto cStateTmpPath = std::filesystem::canonical(cWorkingDir) / "update_state.tmp";
     auto       failed        = std::make_shared<std::atomic_bool>(false);
@@ -1760,7 +1743,7 @@ TEST_F(RootfsRuntimeTest, HealthCheckRebootRequestErrorIsReported)
 {
     mStorage.SetInstances({CreateCurrent(), CreatePending()});
     WriteState("trial");
-    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.1")").IsNone());
 
     mStatusReceiver.mFailReboot = true;
 
@@ -1794,7 +1777,7 @@ TEST_F(RootfsRuntimeTest, StartTwiceWithHealthCheck)
 {
     mStorage.SetInstances({CreateCurrent(), CreatePending()});
     WriteState("trial");
-    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.1")").IsNone());
 
     InitAndStart();
 
@@ -1859,7 +1842,7 @@ TEST_F(RootfsRuntimeTest, ApplyFailedKeepsState)
         EXPECT_TRUE(err.Is(ErrorEnum::eWrongState)) << tests::utils::ErrorToStr(err);
         EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
         EXPECT_EQ(GetWorkingDirFiles(), (std::set {cStateFile, cImageFile}));
-        EXPECT_EQ(ReadFile(cImageFile), "image");
+        EXPECT_EQ(common::utils::ReadFile(cImageFile).mValue, "image");
         EXPECT_EQ(ReadStateValue("state"), "applying");
         EXPECT_EQ(mStorage.GetInstance("updateManifestDigest")->mState, InstanceStateEnum::eFailed);
         EXPECT_FALSE(IsRebootRequested());
@@ -1886,7 +1869,7 @@ TEST_F(RootfsRuntimeTest, ApplyFailedKeepsState)
     // Initramfs recovers the rootfs on next boot: the new update is prepared.
 
     WriteState("applied");
-    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.1")").IsNone());
 
     err = mRootfsRuntime.Start();
     ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
@@ -1908,7 +1891,7 @@ TEST_F(RootfsRuntimeTest, AppliedIsPromoted)
 {
     mStorage.SetInstances({CreateCurrent(), CreatePending()});
     WriteState("applied");
-    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.1")").IsNone());
 
     InitAndStart();
 
@@ -1964,7 +1947,7 @@ TEST_F(RootfsRuntimeTest, InterruptedPromotionIsRepeated)
 
     mStorage.SetInstances({CreateCurrent(), CreatePending()});
     WriteState("applied");
-    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.1")").IsNone());
 
     mStorage.mFailUpdate = true;
 
@@ -2026,7 +2009,7 @@ TEST_F(RootfsRuntimeTest, MissingCurrentIsNotRestoredFromTrialRootfs)
 
     mStorage.SetInstances({CreatePending()});
     WriteState("trial");
-    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.1")").IsNone());
 
     ExpectUnitState(sm::utils::UnitStateEnum::eFailed);
 
@@ -2051,7 +2034,7 @@ TEST_F(RootfsRuntimeTest, MissingCurrentIsNotRestoredFromTrialRootfs)
     // Initramfs reverts the update and the installed rootfs is booted.
 
     WriteState("reverted", "health check failed");
-    WriteFile(cVersionFile, R"(VERSION="1.0.0")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.0")").IsNone());
 
     InitAndStart();
 
@@ -2073,7 +2056,7 @@ TEST_F(RootfsRuntimeTest, UntrackedAppliedKeepsStateOnStorageError)
 
     mStorage.SetInstances({CreateCurrent()});
     WriteState("applied");
-    WriteFile(cVersionFile, R"(VERSION="1.0.2")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.2")").IsNone());
 
     mStorage.mFailWrite = true;
 
@@ -2122,7 +2105,7 @@ TEST_F(RootfsRuntimeTest, AppliedVersionMismatchIsFailed)
 
         mStorage.SetInstances({CreateCurrent(), CreatePending()});
         WriteState("applied");
-        WriteFile(cVersionFile, "VERSION=\"" + testCase.mVersion + "\"");
+        ASSERT_TRUE(common::utils::WriteFile(cVersionFile, "VERSION=\"" + testCase.mVersion + "\"").IsNone());
 
         InitAndStart();
 
@@ -2203,7 +2186,7 @@ TEST_F(RootfsRuntimeTest, AppliedVersionReadErrorKeepsState)
 
         // The update is processed again when the version file is readable.
 
-        WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+        ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.1")").IsNone());
 
         auto err = mRootfsRuntime.Start();
         ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
@@ -2223,7 +2206,7 @@ TEST_F(RootfsRuntimeTest, MissingCurrentIsNotRestoredFromConfirmedRootfs)
 
     mStorage.SetInstances({});
     WriteState("confirmed");
-    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+    ASSERT_TRUE(common::utils::WriteFile(cVersionFile, R"(VERSION="1.0.1")").IsNone());
 
     InitAndStart();
 
@@ -2463,8 +2446,8 @@ TEST_F(RootfsRuntimeTest, InvalidStateIsCleared)
 {
     for (const auto& content : {"state=unknown\n", "garbage", ""}) {
         mStorage.SetInstances({CreateCurrent(), CreatePending()});
-        WriteFile(cStateFile, content);
-        WriteFile(cImageFile, "image");
+        ASSERT_TRUE(common::utils::WriteFile(cStateFile, content).IsNone());
+        ASSERT_TRUE(common::utils::WriteFile(cImageFile, "image").IsNone());
 
         InitAndStart();
 
@@ -2513,7 +2496,7 @@ TEST_F(RootfsRuntimeTest, UntrackedState)
 
         mStorage.SetInstances({CreateCurrent()});
         WriteState(testCase.mState);
-        WriteFile(cVersionFile, "VERSION=\"" + testCase.mVersion + "\"");
+        ASSERT_TRUE(common::utils::WriteFile(cVersionFile, "VERSION=\"" + testCase.mVersion + "\"").IsNone());
 
         EXPECT_CALL(mSystemdConn, GetUnitStatus).Times(0);
 
