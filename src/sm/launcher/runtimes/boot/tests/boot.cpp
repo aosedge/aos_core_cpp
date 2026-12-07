@@ -817,4 +817,100 @@ TEST_F(BootRuntimeTest, InstalledStoreFailureKeepsPendingState)
     ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
 }
 
+TEST_F(BootRuntimeTest, FailedInstallIsRestoredOnNextStart)
+{
+    const auto cManifestPath = String("oci/manifest.json");
+    const auto cLayerDigest  = String("layerDigest");
+
+    ExpectVersionFileRead(R"(VERSION="1.0.0")");
+
+    auto err = mBootRuntime.Init(
+        mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver, mSystemdConn);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = mBootRuntime.Start();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    std::vector<InstanceStatus> statuses;
+
+    err = mStatusReceiver.GetStatuses(statuses, std::chrono::seconds(1));
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    auto instance             = std::make_unique<InstanceInfo>();
+    instance->mManifestDigest = "updateDigest";
+    instance->mItemID         = "item1";
+    instance->mSubjectID      = "subject1";
+    instance->mInstance       = 1;
+    instance->mType           = UpdateItemTypeEnum::eComponent;
+
+    EXPECT_CALL(mItemInfoProvider, GetBlobPath(instance->mManifestDigest, _))
+        .WillOnce(DoAll(SetArgReferee<1>(cManifestPath), Return(ErrorEnum::eNone)));
+    EXPECT_CALL(mOCISpec, LoadImageManifest(cManifestPath, _))
+        .WillOnce(Invoke([cLayerDigest](const String&, aos::oci::ImageManifest& manifest) {
+            manifest.mLayers.EmplaceBack();
+            manifest.mLayers.Back().mDigest = cLayerDigest;
+
+            return ErrorEnum::eNone;
+        }));
+    EXPECT_CALL(mItemInfoProvider, GetBlobPath(cLayerDigest, _)).WillOnce(Invoke([&](const String&, String& path) {
+        CreateUpdateImageArchive(cPartition2);
+
+        path = cUpdateImageArchivePath.c_str();
+        return ErrorEnum::eNone;
+    }));
+    // The image write fails part way.
+    EXPECT_CALL(*mPartitionManager, InstallImage).WillOnce(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(*mMockBootController, SetMainBoot).Times(0);
+
+    auto status = std::make_unique<InstanceStatus>();
+
+    err = mBootRuntime.StartInstance(*instance, *status);
+    EXPECT_FALSE(err.IsNone());
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+
+    auto pendingState = common::utils::ReadJsonFromFile(cPendingInstance.string());
+    ASSERT_TRUE(pendingState.mError.IsNone()) << tests::utils::ErrorToStr(pendingState.mError);
+
+    EXPECT_EQ(
+        common::utils::CaseInsensitiveObjectWrapper(pendingState.mValue).GetValue<std::string>("state"), "failed");
+
+    err = mBootRuntime.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    // The next start without a reboot restores the partition instead of activating it.
+    EXPECT_CALL(*mMockBootController, GetCurrentBoot).WillOnce(Return(0u));
+    EXPECT_CALL(*mMockBootController, GetMainBoot).WillOnce(Return(0u));
+    EXPECT_CALL(*mMockBootController, SetBootOK).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mPartitionManager, CopyDevice(cPartition1.string(), cPartition2.string()))
+        .WillOnce(Return(ErrorEnum::eNone));
+
+    auto runtime        = std::make_unique<TestBootRuntime>(mPartitionManager, mMockBootController);
+    auto statusReceiver = std::make_unique<InstanceStatusReceiverStub>();
+
+    err = runtime->Init(mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, *statusReceiver, mSystemdConn);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = runtime->Start();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = statusReceiver->GetStatuses(statuses, std::chrono::seconds(1));
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    ASSERT_EQ(statuses.size(), 2u);
+    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eFailed);
+    EXPECT_STREQ(statuses[0].mManifestDigest.CStr(), "updateDigest");
+    EXPECT_EQ(statuses[1].mState, InstanceStateEnum::eActive);
+    EXPECT_STREQ(statuses[1].mVersion.CStr(), "1.0.0");
+
+    std::vector<StaticString<cIDLen>> runtimesToReboot;
+
+    err = statusReceiver->GetRuntimesToReboot(runtimesToReboot, std::chrono::milliseconds(100));
+    EXPECT_TRUE(err.Is(ErrorEnum::eTimeout)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_FALSE(std::filesystem::exists(cPendingInstance));
+
+    err = runtime->Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
 } // namespace aos::sm::launcher
