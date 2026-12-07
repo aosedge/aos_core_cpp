@@ -171,18 +171,18 @@ launcher::InstanceInfo CreateLauncherInstanceInfo(const char* itemID, const char
 
 common::imagemanager::DeployableItemInfo CreateDeployableItem(const char* itemID, const char* version,
     ItemState state = ItemStateEnum::eInstalled, UpdateItemType type = UpdateItemTypeEnum::eService,
-    const char* rootDigest = "sha256:root", bool preinstalled = false, const Error& error = ErrorEnum::eNone)
+    const char* rootDigest = "sha256:root", bool persistent = false, const Error& error = ErrorEnum::eNone)
 {
     common::imagemanager::DeployableItemInfo item;
 
-    item.mItemID       = itemID;
-    item.mType         = type;
-    item.mVersion      = version;
-    item.mPreinstalled = preinstalled;
-    item.mState        = state;
-    item.mError        = error;
-    item.mRootDigest   = rootDigest;
-    item.mTimestamp    = Time::Now();
+    item.mItemID     = itemID;
+    item.mType       = type;
+    item.mVersion    = version;
+    item.mPersistent = persistent;
+    item.mState      = state;
+    item.mError      = error;
+    item.mRootDigest = rootDigest;
+    item.mTimestamp  = Time::Now();
 
     return item;
 }
@@ -321,7 +321,7 @@ public:
 private:
     int GetVersion() const override { return mVersion; }
 
-    int mVersion = 3;
+    int mVersion = 4;
 };
 
 } // namespace
@@ -1239,7 +1239,16 @@ TEST_F(CMDatabaseTest, MigratesSchemaVersion2UpAndDown)
     mDB.SetVersion(2);
 
     ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
-    ASSERT_TRUE(mDB.AddDeployableItem(CreateDeployableItem("service1", "1.0.0")).IsNone());
+
+    // Image manager items of schema version 2 have the preinstalled column which the current code doesn't use.
+    {
+        Poco::Data::Session session("SQLite", dbPath);
+
+        session << "INSERT INTO imagemanager_items (itemID, type, version, preinstalled, state, errorAosCode, "
+                   "errorSysCode, errorMessage, rootDigest, timestamp) VALUES "
+                   "('service1', 'service', '1.0.0', 0, 'installed', 0, 0, '', 'sha256:root', 0);",
+            Poco::Data::Keywords::now;
+    }
 
     EXPECT_EQ(GetSchemaVersion(dbPath), 2);
     EXPECT_EQ(CountTables(dbPath, "imagemanager"), 0U);
@@ -1290,7 +1299,15 @@ TEST_F(CMDatabaseTest, MigratesSchemaVersion2UpAndDown)
     ASSERT_TRUE(count.mError.IsNone());
     EXPECT_EQ(count.mValue, 0U);
 
-    ASSERT_TRUE(upgraded.AddDeployableItem(CreateDeployableItem("service1", "1.0.0")).IsNone());
+    {
+        Poco::Data::Session session("SQLite", dbPath);
+
+        session << "INSERT INTO imagemanager_items (itemID, type, version, preinstalled, state, errorAosCode, "
+                   "errorSysCode, errorMessage, rootDigest, timestamp) VALUES "
+                   "('service1', 'service', '1.0.0', 0, 'installed', 0, 0, '', 'sha256:root', 0);",
+            Poco::Data::Keywords::now;
+    }
+
     ASSERT_TRUE(upgraded.AddItemBlob("service1", "1.0.0", CreateItemBlob("sha256:manifest")).IsNone());
 }
 
@@ -1306,7 +1323,7 @@ TEST_F(CMDatabaseTest, LegacyImageManagerTableIsNotRecreated)
 
     ASSERT_TRUE(restarted.Init(mDatabaseConfig).IsNone());
 
-    EXPECT_EQ(GetSchemaVersion(dbPath), 3);
+    EXPECT_EQ(GetSchemaVersion(dbPath), 4);
     EXPECT_EQ(CountTables(dbPath, "imagemanager"), 0U);
     EXPECT_EQ(CountTables(dbPath, "imagemanager_items"), 1U);
 }
@@ -1341,7 +1358,7 @@ TEST_F(CMDatabaseTest, MigrationScriptsRecordSchemaVersion)
 
     ASSERT_TRUE(upgraded.Init(mDatabaseConfig).IsNone());
 
-    EXPECT_EQ(GetSchemaVersion(dbPath), 3);
+    EXPECT_EQ(GetSchemaVersion(dbPath), 4);
 }
 
 TEST_F(CMDatabaseTest, MigratesSchemaVersion3UpAndDown)
@@ -1377,7 +1394,9 @@ TEST_F(CMDatabaseTest, MigratesSchemaVersion3UpAndDown)
             Poco::Data::Keywords::now;
     }
 
-    Database upgraded;
+    TestDatabase upgraded;
+
+    upgraded.SetVersion(3);
 
     ASSERT_TRUE(upgraded.Init(mDatabaseConfig).IsNone());
 
@@ -1430,6 +1449,65 @@ TEST_F(CMDatabaseTest, MigratesSchemaVersion3UpAndDown)
     EXPECT_TRUE(HasColumn(dbPath, "pending_connections", "requesterPreinstalled"));
     EXPECT_FALSE(HasColumn(dbPath, "storagestate", "version"));
     EXPECT_FALSE(HasColumn(dbPath, "pending_connections", "requesterVersion"));
+}
+
+TEST_F(CMDatabaseTest, MigratesSchemaVersion4UpAndDown)
+{
+    const auto dbPath = (std::filesystem::path(mDatabaseConfig.mWorkingDir) / "cm.db").string();
+
+    mDB.SetVersion(3);
+
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    EXPECT_TRUE(HasColumn(dbPath, "imagemanager_items", "preinstalled"));
+    EXPECT_FALSE(HasColumn(dbPath, "imagemanager_items", "persistent"));
+
+    {
+        Poco::Data::Session legacy("SQLite", dbPath);
+
+        legacy << "INSERT INTO imagemanager_items (itemID, type, version, preinstalled, state, errorAosCode, "
+                  "errorSysCode, errorMessage, rootDigest, timestamp) VALUES "
+                  "('service1', 'service', '1.0.0', 1, 'installed', 0, 0, '', 'sha256:root', 0);",
+            Poco::Data::Keywords::now;
+    }
+
+    Database upgraded;
+
+    ASSERT_TRUE(upgraded.Init(mDatabaseConfig).IsNone());
+
+    EXPECT_EQ(GetSchemaVersion(dbPath), 4);
+    EXPECT_FALSE(HasColumn(dbPath, "imagemanager_items", "preinstalled"));
+    EXPECT_TRUE(HasColumn(dbPath, "imagemanager_items", "persistent"));
+
+    common::imagemanager::DeployableItemInfo item;
+
+    ASSERT_TRUE(upgraded.GetDeployableItem("service1", "1.0.0", item).IsNone());
+    EXPECT_TRUE(item.mPersistent);
+
+    ASSERT_TRUE(upgraded
+                    .AddDeployableItem(CreateDeployableItem("service2", "1.0.0", ItemStateEnum::eInstalled,
+                        UpdateItemTypeEnum::eService, "sha256:root", true))
+                    .IsNone());
+
+    {
+        TestDatabase downgraded;
+
+        downgraded.SetVersion(3);
+
+        ASSERT_TRUE(downgraded.Init(mDatabaseConfig).IsNone());
+    }
+
+    EXPECT_EQ(GetSchemaVersion(dbPath), 3);
+    EXPECT_TRUE(HasColumn(dbPath, "imagemanager_items", "preinstalled"));
+    EXPECT_FALSE(HasColumn(dbPath, "imagemanager_items", "persistent"));
+
+    Poco::Data::Session session("SQLite", dbPath);
+    size_t              count = 0;
+
+    session << "SELECT COUNT(*) FROM imagemanager_items WHERE preinstalled = 1;", Poco::Data::Keywords::into(count),
+        Poco::Data::Keywords::now;
+
+    EXPECT_EQ(count, 2U);
 }
 
 } // namespace aos::cm::database

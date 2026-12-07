@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <fstream>
 #include <iostream>
 
 #include <gmock/gmock.h>
@@ -102,6 +103,24 @@ aos::sm::launcher::runtimes::RuntimeInstanceData CreateRuntimeInstance(const std
     instance.mError          = error;
 
     return instance;
+}
+
+bool HasColumn(const std::string& dbPath, const std::string& tableName, const std::string& columnName)
+{
+    Poco::Data::Session session("SQLite", dbPath);
+    size_t              count = 0;
+
+    session << "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?;", Poco::Data::Keywords::bind(tableName),
+        Poco::Data::Keywords::bind(columnName), Poco::Data::Keywords::into(count), Poco::Data::Keywords::now;
+
+    return count != 0;
+}
+
+std::string ReadFile(const std::filesystem::path& path)
+{
+    std::ifstream file(path);
+
+    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 }
 
 } // namespace
@@ -264,8 +283,8 @@ TEST_F(DatabaseTest, GetAllInstancesInfos)
     auto err = mDB.Init(mWorkingDir.string(), mMigrationConfig);
     ASSERT_TRUE(err.IsNone()) << aos::tests::utils::ErrorToStr(err);
 
-    auto instanceInfo          = CreateInstanceInfo("service-1", "subject-1", 1);
-    instanceInfo.mPreinstalled = true;
+    auto instanceInfo        = CreateInstanceInfo("service-1", "subject-1", 1);
+    instanceInfo.mPersistent = true;
 
     err = mDB.UpdateInstanceInfo(instanceInfo);
     ASSERT_TRUE(err.IsNone()) << aos::tests::utils::ErrorToStr(err);
@@ -284,7 +303,7 @@ TEST_F(DatabaseTest, GetAllInstancesInfos)
     EXPECT_EQ(resultRef.mSubjectID, instanceInfo.mSubjectID);
     EXPECT_EQ(resultRef.mInstance, instanceInfo.mInstance);
     EXPECT_EQ(resultRef.mType, instanceInfo.mType);
-    EXPECT_TRUE(resultRef.mPreinstalled);
+    EXPECT_TRUE(resultRef.mPersistent);
     EXPECT_EQ(resultRef.mManifestDigest, instanceInfo.mManifestDigest);
     EXPECT_EQ(resultRef.mRuntimeID, instanceInfo.mRuntimeID);
     EXPECT_EQ(resultRef.mSubjectType, instanceInfo.mSubjectType);
@@ -685,9 +704,9 @@ TEST_F(DatabaseTest, AddRuntimeInstanceAlreadyExists)
 
     ASSERT_TRUE(mDB.AddRuntimeInstance(instance).IsNone());
 
-    // The preinstalled flag and the manifest digest are not part of the key.
+    // The persistent flag and the manifest digest are not part of the key.
 
-    instance.mPreinstalled   = !instance.mPreinstalled;
+    instance.mPersistent     = !instance.mPersistent;
     instance.mManifestDigest = "sha256:other";
 
     auto err = mDB.AddRuntimeInstance(instance);
@@ -702,7 +721,7 @@ TEST_F(DatabaseTest, UpdateRuntimeInstance)
 
     ASSERT_TRUE(mDB.AddRuntimeInstance(instance).IsNone());
 
-    instance.mPreinstalled   = true;
+    instance.mPersistent     = true;
     instance.mManifestDigest = "sha256:updated";
     instance.mState          = aos::InstanceStateEnum::eFailed;
     instance.mError          = aos::Error(aos::ErrorEnum::eFailed, "rootfs version mismatch");
@@ -771,4 +790,68 @@ TEST_F(DatabaseTest, GetRuntimeInstancesExceedsLimit)
 
     auto err = mDB.GetRuntimeInstances("rootfs-runtime", result);
     EXPECT_TRUE(err.Is(aos::ErrorEnum::eNoMemory)) << aos::tests::utils::ErrorToStr(err);
+}
+
+/***********************************************************************************************************************
+ * Tests - migration
+ **********************************************************************************************************************/
+
+TEST_F(DatabaseTest, MigratesPreinstalledColumnsToPersistent)
+{
+    const auto dbPath  = (mWorkingDir / "servicemanager.db").string();
+    const auto tables  = {"instances", "runtimeInstances", "imagemanager_items"};
+    auto       item    = CreateDeployableItem("service-1", "1.0.0");
+    auto       info    = CreateInstanceInfo("service-1", "subject-1", 1);
+    auto       runtime = CreateRuntimeInstance("rootfs-runtime", "1.0.0");
+
+    item.mPersistent    = true;
+    info.mPersistent    = true;
+    runtime.mPersistent = true;
+
+    {
+        aos::sm::database::Database db;
+
+        ASSERT_TRUE(db.Init(mWorkingDir.string(), mMigrationConfig).IsNone());
+        ASSERT_TRUE(db.AddDeployableItem(item).IsNone());
+        ASSERT_TRUE(db.UpdateInstanceInfo(info).IsNone());
+        ASSERT_TRUE(db.AddRuntimeInstance(runtime).IsNone());
+    }
+
+    // Downgrade to version 8 with the persistent flags stored in the preinstalled columns.
+    {
+        Poco::Data::Session session("SQLite", dbPath);
+
+        session << ReadFile(std::filesystem::path(mMigrationConfig.mMigrationPath) / "9_update.down.sql"),
+            Poco::Data::Keywords::now;
+        session << "UPDATE SchemaVersion SET version = 8;", Poco::Data::Keywords::now;
+    }
+
+    for (const auto table : tables) {
+        EXPECT_TRUE(HasColumn(dbPath, table, "preinstalled")) << table;
+        EXPECT_FALSE(HasColumn(dbPath, table, "persistent")) << table;
+    }
+
+    ASSERT_TRUE(mDB.Init(mWorkingDir.string(), mMigrationConfig).IsNone());
+
+    for (const auto table : tables) {
+        EXPECT_FALSE(HasColumn(dbPath, table, "preinstalled")) << table;
+        EXPECT_TRUE(HasColumn(dbPath, table, "persistent")) << table;
+    }
+
+    aos::common::imagemanager::DeployableItemInfo storedItem;
+
+    ASSERT_TRUE(mDB.GetDeployableItem("service-1", "1.0.0", storedItem).IsNone());
+    EXPECT_TRUE(storedItem.mPersistent);
+
+    aos::StaticArray<aos::InstanceInfo, 1> infos;
+
+    ASSERT_TRUE(mDB.GetAllInstancesInfos(infos).IsNone());
+    ASSERT_EQ(infos.Size(), 1);
+    EXPECT_TRUE(infos[0].mPersistent);
+
+    aos::StaticArray<aos::sm::launcher::runtimes::RuntimeInstanceData, 1> runtimes;
+
+    ASSERT_TRUE(mDB.GetRuntimeInstances("rootfs-runtime", runtimes).IsNone());
+    ASSERT_EQ(runtimes.Size(), 1);
+    EXPECT_TRUE(runtimes[0].mPersistent);
 }

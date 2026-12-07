@@ -88,7 +88,7 @@ protected:
         static_cast<InstanceIdent&>(status)
             = InstanceIdent {"service1", "1.0.0", "subject1", 0, UpdateItemTypeEnum::eService};
         status.mVersion        = "1.0.0";
-        status.mPreinstalled   = false;
+        status.mPersistent     = false;
         status.mRuntimeID      = "runtime1";
         status.mManifestDigest = "sha256:1234567890";
         status.mState          = InstanceStateEnum::eActive;

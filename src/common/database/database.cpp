@@ -49,7 +49,7 @@ Error Database::AddDeployableItem(const common::imagemanager::DeployableItemInfo
         ImageManagerItemRow row;
 
         FromAos(item, row);
-        *mSession << "INSERT INTO imagemanager_items (itemID, type, version, preinstalled, state, errorAosCode, "
+        *mSession << "INSERT INTO imagemanager_items (itemID, type, version, persistent, state, errorAosCode, "
                      "errorSysCode, errorMessage, rootDigest, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
             bind(row), now;
     } catch (const Poco::Data::SQLite::ConstraintViolationException&) {
@@ -74,11 +74,11 @@ Error Database::UpdateDeployableItem(const common::imagemanager::DeployableItemI
 
         FromAos(item, row);
 
-        statement << "UPDATE imagemanager_items SET type = ?, preinstalled = ?, state = ?, errorAosCode = ?, "
+        statement << "UPDATE imagemanager_items SET type = ?, persistent = ?, state = ?, errorAosCode = ?, "
                      "errorSysCode = ?, errorMessage = ?, rootDigest = ?, timestamp = ? "
                      "WHERE itemID = ? AND version = ?;",
             bind(row.get<ToInt(ImageManagerItemColumns::eType)>()),
-            bind(row.get<ToInt(ImageManagerItemColumns::ePreinstalled)>()),
+            bind(row.get<ToInt(ImageManagerItemColumns::ePersistent)>()),
             bind(row.get<ToInt(ImageManagerItemColumns::eState)>()),
             bind(row.get<ToInt(ImageManagerItemColumns::eErrorAosCode)>()),
             bind(row.get<ToInt(ImageManagerItemColumns::eErrorSysCode)>()),
@@ -137,7 +137,7 @@ Error Database::GetDeployableItem(
         ImageManagerItemRow   row;
         Poco::Data::Statement statement {*mSession};
 
-        statement << "SELECT itemID, type, version, preinstalled, state, errorAosCode, errorSysCode, errorMessage, "
+        statement << "SELECT itemID, type, version, persistent, state, errorAosCode, errorSysCode, errorMessage, "
                      "rootDigest, timestamp FROM imagemanager_items WHERE itemID = ? AND version = ?;",
             bind(itemID.CStr()), bind(version.CStr()), into(row);
 
@@ -162,7 +162,7 @@ Error Database::GetAllDeployableItems(Array<common::imagemanager::DeployableItem
     try {
         std::vector<ImageManagerItemRow> rows;
 
-        *mSession << "SELECT itemID, type, version, preinstalled, state, errorAosCode, errorSysCode, errorMessage, "
+        *mSession << "SELECT itemID, type, version, persistent, state, errorAosCode, errorSysCode, errorMessage, "
                      "rootDigest, timestamp FROM imagemanager_items ORDER BY rowid;",
             into(rows), now;
 
@@ -296,7 +296,7 @@ void Database::FromAos(const common::imagemanager::DeployableItemInfo& src, Imag
     dst.set<ToInt(ImageManagerItemColumns::eItemID)>(src.mItemID.CStr());
     dst.set<ToInt(ImageManagerItemColumns::eType)>(src.mType.ToString().CStr());
     dst.set<ToInt(ImageManagerItemColumns::eVersion)>(src.mVersion.CStr());
-    dst.set<ToInt(ImageManagerItemColumns::ePreinstalled)>(src.mPreinstalled);
+    dst.set<ToInt(ImageManagerItemColumns::ePersistent)>(src.mPersistent);
     dst.set<ToInt(ImageManagerItemColumns::eState)>(src.mState.ToString().CStr());
     dst.set<ToInt(ImageManagerItemColumns::eErrorAosCode)>(static_cast<int32_t>(src.mError.Value()));
     dst.set<ToInt(ImageManagerItemColumns::eErrorSysCode)>(src.mError.Code());
@@ -312,8 +312,8 @@ void Database::ToAos(const ImageManagerItemRow& src, common::imagemanager::Deplo
     auto err = dst.mType.FromString(src.get<ToInt(ImageManagerItemColumns::eType)>().c_str());
     AOS_ERROR_CHECK_AND_THROW(err, "failed to parse item type");
 
-    dst.mVersion      = src.get<ToInt(ImageManagerItemColumns::eVersion)>().c_str();
-    dst.mPreinstalled = src.get<ToInt(ImageManagerItemColumns::ePreinstalled)>();
+    dst.mVersion    = src.get<ToInt(ImageManagerItemColumns::eVersion)>().c_str();
+    dst.mPersistent = src.get<ToInt(ImageManagerItemColumns::ePersistent)>();
 
     err = dst.mState.FromString(src.get<ToInt(ImageManagerItemColumns::eState)>().c_str());
     AOS_ERROR_CHECK_AND_THROW(err, "failed to parse item state");
