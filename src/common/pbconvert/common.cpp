@@ -111,6 +111,10 @@ void ConvertToAos(const ::common::v2::InstanceFilter& src, InstanceFilter& dst)
         dst.mItemID.SetValue(src.item_id().c_str());
     }
 
+    if (!src.version().empty()) {
+        dst.mVersion.SetValue(src.version().c_str());
+    }
+
     if (!src.subject_id().empty()) {
         dst.mSubjectID.SetValue(src.subject_id().c_str());
     }

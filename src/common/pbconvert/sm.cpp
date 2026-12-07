@@ -655,6 +655,10 @@ Error ConvertToProto(const RequestLog& log, servicemanager::v5::InstanceLogReque
         result.mutable_filter()->set_item_id(log.mFilter.mItemID.GetValue().CStr());
     }
 
+    if (log.mFilter.mVersion.HasValue()) {
+        result.mutable_filter()->set_version(log.mFilter.mVersion.GetValue().CStr());
+    }
+
     if (log.mFilter.mSubjectID.HasValue()) {
         result.mutable_filter()->set_subject_id(log.mFilter.mSubjectID.GetValue().CStr());
     }
@@ -680,6 +684,10 @@ Error ConvertToProto(const RequestLog& log, servicemanager::v5::InstanceCrashLog
 
     if (log.mFilter.mItemID.HasValue()) {
         result.mutable_filter()->set_item_id(log.mFilter.mItemID.GetValue().CStr());
+    }
+
+    if (log.mFilter.mVersion.HasValue()) {
+        result.mutable_filter()->set_version(log.mFilter.mVersion.GetValue().CStr());
     }
 
     if (log.mFilter.mSubjectID.HasValue()) {
