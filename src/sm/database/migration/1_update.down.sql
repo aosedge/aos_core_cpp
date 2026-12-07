@@ -18,4 +18,6 @@ DROP TABLE layers;
 
 ALTER TABLE layers_new RENAME TO layers;
 
+UPDATE SchemaVersion SET version = 0;
+
 COMMIT;

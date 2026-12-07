@@ -116,6 +116,17 @@ bool HasColumn(const std::string& dbPath, const std::string& tableName, const st
     return count != 0;
 }
 
+int GetSchemaVersion(const std::string& dbPath)
+{
+    Poco::Data::Session session("SQLite", dbPath);
+    int                 version = 0;
+
+    session << "SELECT version FROM SchemaVersion LIMIT 1;", Poco::Data::Keywords::into(version),
+        Poco::Data::Keywords::now;
+
+    return version;
+}
+
 std::string ReadFile(const std::filesystem::path& path)
 {
     std::ifstream file(path);
@@ -823,8 +834,9 @@ TEST_F(DatabaseTest, MigratesPreinstalledColumnsToPersistent)
 
         session << ReadFile(std::filesystem::path(mMigrationConfig.mMigrationPath) / "9_update.down.sql"),
             Poco::Data::Keywords::now;
-        session << "UPDATE SchemaVersion SET version = 8;", Poco::Data::Keywords::now;
     }
+
+    EXPECT_EQ(GetSchemaVersion(dbPath), 8);
 
     for (const auto table : tables) {
         EXPECT_TRUE(HasColumn(dbPath, table, "preinstalled")) << table;
@@ -832,6 +844,8 @@ TEST_F(DatabaseTest, MigratesPreinstalledColumnsToPersistent)
     }
 
     ASSERT_TRUE(mDB.Init(mWorkingDir.string(), mMigrationConfig).IsNone());
+
+    EXPECT_EQ(GetSchemaVersion(dbPath), 9);
 
     for (const auto table : tables) {
         EXPECT_FALSE(HasColumn(dbPath, table, "preinstalled")) << table;

@@ -13,4 +13,6 @@ CREATE TABLE IF NOT EXISTS items (
     PRIMARY KEY(itemID, type, version)
 );
 
+UPDATE SchemaVersion SET version = 6;
+
 COMMIT;

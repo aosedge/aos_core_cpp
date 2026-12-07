@@ -6,4 +6,6 @@ CREATE TABLE IF NOT EXISTS instancenetwork (
     PRIMARY KEY (instanceID, networkID)
 );
 
+UPDATE SchemaVersion SET version = 2;
+
 COMMIT;

@@ -41,4 +41,6 @@ CREATE TABLE instances (
 
 ALTER TABLE network ADD COLUMN bridgeIfName TEXT;
 
+UPDATE SchemaVersion SET version = 3;
+
 COMMIT;
