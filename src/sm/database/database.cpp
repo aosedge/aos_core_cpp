@@ -484,7 +484,7 @@ Error Database::GetAllInstancesInfos([[maybe_unused]] Array<InstanceInfo>& infos
     try {
         std::vector<InstanceInfoRow> rows;
 
-        *mSession << "SELECT itemID, subjectID, instance, type, preinstalled, version, manifestDigest, "
+        *mSession << "SELECT itemID, subjectID, instance, type, persistent, version, manifestDigest, "
                      "runtimeID, ownerID, subjectType, uid, gid, priority, storagePath, statePath, "
                      "envVars, monitoringParams "
                      "FROM instances;",
@@ -518,7 +518,7 @@ Error Database::UpdateInstanceInfo(const InstanceInfo& info)
         FromAos(info, row);
 
         *mSession
-            << "INSERT OR REPLACE INTO instances (itemID, subjectID, instance, type, preinstalled, version, "
+            << "INSERT OR REPLACE INTO instances (itemID, subjectID, instance, type, persistent, version, "
                "manifestDigest, runtimeID, ownerID, subjectType, uid, gid, priority, storagePath, statePath, envVars, "
                "monitoringParams) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
             bind(row), now;
@@ -892,7 +892,7 @@ Error Database::AddRuntimeInstance(const sm::launcher::runtimes::RuntimeInstance
         FromAos(instance, row);
 
         *mSession << "INSERT INTO runtimeInstances (runtimeID, itemID, subjectID, version, instance, type, "
-                     "preinstalled, manifestDigest, state, errorAosCode, errorSysCode, errorMessage) "
+                     "persistent, manifestDigest, state, errorAosCode, errorSysCode, errorMessage) "
                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
             bind(row), now;
     } catch (const Poco::Data::SQLite::ConstraintViolationException&) {
@@ -919,10 +919,10 @@ Error Database::UpdateRuntimeInstance(const sm::launcher::runtimes::RuntimeInsta
 
         Poco::Data::Statement statement {*mSession};
 
-        statement << "UPDATE runtimeInstances SET preinstalled = ?, manifestDigest = ?, state = ?, errorAosCode = ?, "
+        statement << "UPDATE runtimeInstances SET persistent = ?, manifestDigest = ?, state = ?, errorAosCode = ?, "
                      "errorSysCode = ?, errorMessage = ? WHERE runtimeID = ? AND itemID = ? AND subjectID = ? AND "
                      "instance = ? AND type = ? AND version = ?;",
-            bind(row.get<ToInt(RuntimeInstanceColumns::ePreinstalled)>()),
+            bind(row.get<ToInt(RuntimeInstanceColumns::ePersistent)>()),
             bind(row.get<ToInt(RuntimeInstanceColumns::eManifestDigest)>()),
             bind(row.get<ToInt(RuntimeInstanceColumns::eState)>()),
             bind(row.get<ToInt(RuntimeInstanceColumns::eErrorAosCode)>()),
@@ -979,7 +979,7 @@ Error Database::GetRuntimeInstances(
     try {
         std::vector<RuntimeInstanceRow> rows;
 
-        *mSession << "SELECT runtimeID, itemID, subjectID, version, instance, type, preinstalled, manifestDigest, "
+        *mSession << "SELECT runtimeID, itemID, subjectID, version, instance, type, persistent, manifestDigest, "
                      "state, errorAosCode, errorSysCode, errorMessage FROM runtimeInstances WHERE runtimeID = ?;",
             bind(runtimeID.CStr()), into(rows), now;
 
@@ -1085,7 +1085,7 @@ void Database::FromAos(const InstanceInfo& src, InstanceInfoRow& dst)
     dst.set<ToInt(InstanceInfoColumns::eSubjectID)>(src.mSubjectID.CStr());
     dst.set<ToInt(InstanceInfoColumns::eInstance)>(src.mInstance);
     dst.set<ToInt(InstanceInfoColumns::eType)>(src.mType.ToString().CStr());
-    dst.set<ToInt(InstanceInfoColumns::ePreinstalled)>(src.mPreinstalled);
+    dst.set<ToInt(InstanceInfoColumns::ePersistent)>(src.mPersistent);
     dst.set<ToInt(InstanceInfoColumns::eVersion)>(src.mVersion.CStr());
     dst.set<ToInt(InstanceInfoColumns::eManifestDigest)>(src.mManifestDigest.CStr());
     dst.set<ToInt(InstanceInfoColumns::eRuntimeID)>(src.mRuntimeID.CStr());
@@ -1105,7 +1105,7 @@ void Database::ToAos(const InstanceInfoRow& src, InstanceInfo& dst)
     dst.mItemID         = src.get<ToInt(InstanceInfoColumns::eItemID)>().c_str();
     dst.mSubjectID      = src.get<ToInt(InstanceInfoColumns::eSubjectID)>().c_str();
     dst.mInstance       = src.get<ToInt(InstanceInfoColumns::eInstance)>();
-    dst.mPreinstalled   = src.get<ToInt(InstanceInfoColumns::ePreinstalled)>();
+    dst.mPersistent     = src.get<ToInt(InstanceInfoColumns::ePersistent)>();
     dst.mVersion        = src.get<ToInt(InstanceInfoColumns::eVersion)>().c_str();
     dst.mManifestDigest = src.get<ToInt(InstanceInfoColumns::eManifestDigest)>().c_str();
     dst.mRuntimeID      = src.get<ToInt(InstanceInfoColumns::eRuntimeID)>().c_str();
@@ -1172,7 +1172,7 @@ void Database::FromAos(const sm::launcher::runtimes::RuntimeInstanceData& src, R
     dst.set<ToInt(RuntimeInstanceColumns::eVersion)>(src.mVersion.CStr());
     dst.set<ToInt(RuntimeInstanceColumns::eInstance)>(src.mInstance);
     dst.set<ToInt(RuntimeInstanceColumns::eType)>(src.mType.ToString().CStr());
-    dst.set<ToInt(RuntimeInstanceColumns::ePreinstalled)>(src.mPreinstalled);
+    dst.set<ToInt(RuntimeInstanceColumns::ePersistent)>(src.mPersistent);
     dst.set<ToInt(RuntimeInstanceColumns::eManifestDigest)>(src.mManifestDigest.CStr());
     dst.set<ToInt(RuntimeInstanceColumns::eState)>(src.mState.ToString().CStr());
     dst.set<ToInt(RuntimeInstanceColumns::eErrorAosCode)>(static_cast<int32_t>(src.mError.Value()));
@@ -1187,7 +1187,7 @@ void Database::ToAos(const RuntimeInstanceRow& src, sm::launcher::runtimes::Runt
     dst.mSubjectID      = src.get<ToInt(RuntimeInstanceColumns::eSubjectID)>().c_str();
     dst.mVersion        = src.get<ToInt(RuntimeInstanceColumns::eVersion)>().c_str();
     dst.mInstance       = src.get<ToInt(RuntimeInstanceColumns::eInstance)>();
-    dst.mPreinstalled   = src.get<ToInt(RuntimeInstanceColumns::ePreinstalled)>();
+    dst.mPersistent     = src.get<ToInt(RuntimeInstanceColumns::ePersistent)>();
     dst.mManifestDigest = src.get<ToInt(RuntimeInstanceColumns::eManifestDigest)>().c_str();
 
     AOS_ERROR_CHECK_AND_THROW(

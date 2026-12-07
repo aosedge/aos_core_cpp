@@ -119,7 +119,7 @@ TEST_F(CloudProtocolCommon, InstanceIdent)
     EXPECT_EQ(common::utils::Stringify(json), cJSON);
 }
 
-TEST_F(CloudProtocolCommon, PreinstalledInstanceIdent)
+TEST_F(CloudProtocolCommon, PersistentInstanceIdent)
 {
     constexpr auto cJSON = R"({"item":{"codename":"item-id"},"subject":{"codename":"subject-id"},"instance":42})";
 

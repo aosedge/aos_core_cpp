@@ -51,7 +51,7 @@ Stores image manager deployable items.
 | itemID       | TEXT    | Item identifier                      |
 | type         | TEXT    | Item type (service/component)        |
 | version      | TEXT    | Item version                         |
-| preinstalled | INTEGER | Preinstalled item indicator (0/1)    |
+| persistent   | INTEGER | Persistent item indicator (0/1)      |
 | state        | TEXT    | Item state                           |
 | errorAosCode | INTEGER | Item error: AOS error code           |
 | errorSysCode | INTEGER | Item error: system error code        |

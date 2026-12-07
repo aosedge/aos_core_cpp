@@ -252,7 +252,7 @@ TEST_F(BootRuntimeTest, GetRuntimeInfo)
     ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
 }
 
-TEST_F(BootRuntimeTest, PreInstalledStatusIsSentOnStart)
+TEST_F(BootRuntimeTest, PersistentStatusIsSentOnStart)
 {
     EXPECT_CALL(*mMockBootController, GetCurrentBoot).WillOnce(Return(0u));
     EXPECT_CALL(*mMockBootController, GetMainBoot).WillOnce(Return(0u));
@@ -290,7 +290,7 @@ TEST_F(BootRuntimeTest, PreInstalledStatusIsSentOnStart)
     EXPECT_STREQ(statuses[0].mItemID.CStr(), "boot");
     EXPECT_STREQ(statuses[0].mSubjectID.CStr(), "nodeType");
     EXPECT_EQ(statuses[0].mInstance, 0u);
-    EXPECT_TRUE(statuses[0].mPreinstalled);
+    EXPECT_TRUE(statuses[0].mPersistent);
 
     err = mBootRuntime.Stop();
     ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
@@ -341,7 +341,7 @@ TEST_F(BootRuntimeTest, InstalledStatusIsSentOnStart)
     EXPECT_STREQ(statuses[0].mItemID.CStr(), "item1");
     EXPECT_STREQ(statuses[0].mSubjectID.CStr(), "subject1");
     EXPECT_EQ(statuses[0].mInstance, 1u);
-    EXPECT_FALSE(statuses[0].mPreinstalled);
+    EXPECT_FALSE(statuses[0].mPersistent);
 
     err = mBootRuntime.Stop();
     ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
@@ -350,14 +350,14 @@ TEST_F(BootRuntimeTest, InstalledStatusIsSentOnStart)
 TEST_F(BootRuntimeTest, UpdateSucceededOnStart)
 {
     constexpr auto cInstalled = R"({
-        "manifestDigest": "preinstalledDigest",
+        "manifestDigest": "persistentDigest",
         "itemId": "boot",
         "subjectId": "nodeType",
         "instance": 0,
         "state": "active",
         "version": "1.0.0",
         "partitionIndex": 0,
-        "preinstalled": true
+        "persistent": true
 
     })";
     constexpr auto cPending   = R"({
@@ -406,12 +406,12 @@ TEST_F(BootRuntimeTest, UpdateSucceededOnStart)
     ASSERT_EQ(statuses.size(), 2u);
 
     EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eInactive);
-    EXPECT_STREQ(statuses[0].mManifestDigest.CStr(), "preinstalledDigest");
+    EXPECT_STREQ(statuses[0].mManifestDigest.CStr(), "persistentDigest");
     EXPECT_STREQ(statuses[0].mItemID.CStr(), "boot");
     EXPECT_STREQ(statuses[0].mSubjectID.CStr(), "nodeType");
     EXPECT_EQ(statuses[0].mInstance, 0u);
     EXPECT_EQ(statuses[0].mVersion, "1.0.0");
-    EXPECT_TRUE(statuses[0].mPreinstalled);
+    EXPECT_TRUE(statuses[0].mPersistent);
 
     EXPECT_EQ(statuses[1].mState, InstanceStateEnum::eActive);
     EXPECT_STREQ(statuses[1].mManifestDigest.CStr(), "updateDigest");
@@ -419,7 +419,7 @@ TEST_F(BootRuntimeTest, UpdateSucceededOnStart)
     EXPECT_STREQ(statuses[1].mSubjectID.CStr(), "updateSubject1");
     EXPECT_EQ(statuses[1].mInstance, 1u);
     EXPECT_STREQ(statuses[1].mVersion.CStr(), "1.0.1");
-    EXPECT_FALSE(statuses[1].mPreinstalled);
+    EXPECT_FALSE(statuses[1].mPersistent);
 
     for (const auto& partition : {cPartition1, cPartition2}) {
         CheckVersionFileContent(partition, "1.0.1");
@@ -431,8 +431,9 @@ TEST_F(BootRuntimeTest, UpdateSucceededOnStart)
 
 TEST_F(BootRuntimeTest, UpdateFailedOnStart)
 {
+    // Installed data stored by an older version with the legacy preinstalled key.
     constexpr auto cInstalled = R"({
-        "manifestDigest": "preinstalledDigest",
+        "manifestDigest": "persistentDigest",
         "itemId": "boot",
         "subjectId": "nodeType",
         "instance": 0,
@@ -492,15 +493,15 @@ TEST_F(BootRuntimeTest, UpdateFailedOnStart)
     EXPECT_STREQ(statuses[0].mSubjectID.CStr(), "updateSubject1");
     EXPECT_EQ(statuses[0].mInstance, 0u);
     EXPECT_STREQ(statuses[0].mVersion.CStr(), "1.0.1");
-    EXPECT_FALSE(statuses[0].mPreinstalled);
+    EXPECT_FALSE(statuses[0].mPersistent);
 
     EXPECT_EQ(statuses[1].mState, InstanceStateEnum::eActive);
-    EXPECT_STREQ(statuses[1].mManifestDigest.CStr(), "preinstalledDigest");
+    EXPECT_STREQ(statuses[1].mManifestDigest.CStr(), "persistentDigest");
     EXPECT_STREQ(statuses[1].mItemID.CStr(), "boot");
     EXPECT_STREQ(statuses[1].mSubjectID.CStr(), "nodeType");
     EXPECT_EQ(statuses[1].mInstance, 0u);
     EXPECT_STREQ(statuses[1].mVersion.CStr(), "1.0.0");
-    EXPECT_TRUE(statuses[1].mPreinstalled);
+    EXPECT_TRUE(statuses[1].mPersistent);
 
     for (const auto& partition : {cPartition1, cPartition2}) {
         CheckVersionFileContent(partition, "1.0.0");

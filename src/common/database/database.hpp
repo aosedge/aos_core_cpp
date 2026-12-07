@@ -129,7 +129,7 @@ private:
         eItemID = 0,
         eType,
         eVersion,
-        ePreinstalled,
+        ePersistent,
         eState,
         eErrorAosCode,
         eErrorSysCode,

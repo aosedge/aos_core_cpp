@@ -182,7 +182,7 @@ Poco::JSON::Object::Ptr UpdateItemToJSON(const UpdateItemStatus& status)
 {
     AosIdentity identity;
 
-    if (status.mPreinstalled) {
+    if (status.mPersistent) {
         identity.mCodename = status.mItemID.CStr();
     } else {
         identity.mID = status.mItemID.CStr();
@@ -215,7 +215,7 @@ Poco::JSON::Object::Ptr InstanceToJSON(const UnitInstancesStatuses& statuses)
     {
         AosIdentity identity;
 
-        if (statuses.mPreinstalled) {
+        if (statuses.mPersistent) {
             identity.mCodename = statuses.mItemID.CStr();
         } else {
             identity.mID = statuses.mItemID.CStr();
@@ -229,7 +229,7 @@ Poco::JSON::Object::Ptr InstanceToJSON(const UnitInstancesStatuses& statuses)
     {
         AosIdentity identity;
 
-        if (statuses.mPreinstalled) {
+        if (statuses.mPersistent) {
             identity.mCodename = statuses.mSubjectID.CStr();
         } else {
             identity.mID = statuses.mSubjectID.CStr();

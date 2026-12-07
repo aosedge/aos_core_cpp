@@ -241,7 +241,7 @@ TEST_F(PBConvertSMTest, ConvertInstanceStatusFromProto)
     grpcStatus.mutable_instance()->set_subject_id("user1");
     grpcStatus.mutable_instance()->set_instance(0);
     grpcStatus.mutable_instance()->set_version("2.0.0");
-    grpcStatus.set_preinstalled(true);
+    grpcStatus.set_persistent(true);
     grpcStatus.set_runtime_id("runc");
     grpcStatus.set_state("active");
     grpcStatus.set_manifest_digest("sha256:deadbeef");
@@ -269,7 +269,7 @@ TEST_F(PBConvertSMTest, ConvertInstanceStatusFromProto)
     EXPECT_EQ(aosStatus.mNodeID, String("node1"));
     EXPECT_EQ(aosStatus.mRuntimeID, String("runc"));
     EXPECT_EQ(aosStatus.mState, InstanceStateEnum::eActive);
-    EXPECT_TRUE(aosStatus.mPreinstalled);
+    EXPECT_TRUE(aosStatus.mPersistent);
     EXPECT_STREQ(aosStatus.mManifestDigest.CStr(), "sha256:deadbeef");
     EXPECT_TRUE(aosStatus.mError.IsNone());
 

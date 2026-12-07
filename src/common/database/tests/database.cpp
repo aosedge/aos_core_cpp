@@ -34,18 +34,18 @@ std::vector<T> ToVector(const Array<T>& src)
 
 common::imagemanager::DeployableItemInfo CreateDeployableItem(const char* itemID, const char* version,
     ItemState state = ItemStateEnum::eInstalled, UpdateItemType type = UpdateItemTypeEnum::eService,
-    const char* rootDigest = "sha256:root", bool preinstalled = false, const Error& error = ErrorEnum::eNone)
+    const char* rootDigest = "sha256:root", bool persistent = false, const Error& error = ErrorEnum::eNone)
 {
     common::imagemanager::DeployableItemInfo item;
 
-    item.mItemID       = itemID;
-    item.mType         = type;
-    item.mVersion      = version;
-    item.mPreinstalled = preinstalled;
-    item.mState        = state;
-    item.mError        = error;
-    item.mRootDigest   = rootDigest;
-    item.mTimestamp    = Time::Now();
+    item.mItemID     = itemID;
+    item.mType       = type;
+    item.mVersion    = version;
+    item.mPersistent = persistent;
+    item.mState      = state;
+    item.mError      = error;
+    item.mRootDigest = rootDigest;
+    item.mTimestamp  = Time::Now();
 
     return item;
 }
@@ -89,7 +89,7 @@ public:
                          "itemID TEXT,"
                          "type TEXT,"
                          "version TEXT,"
-                         "preinstalled INTEGER,"
+                         "persistent INTEGER,"
                          "state TEXT,"
                          "errorAosCode INTEGER,"
                          "errorSysCode INTEGER,"
@@ -186,7 +186,7 @@ TEST_F(CommonDatabaseTest, DeployableItemRoundTrip)
     EXPECT_EQ(result.mItemID, "component1");
     EXPECT_EQ(result.mType, UpdateItemTypeEnum::eComponent);
     EXPECT_EQ(result.mVersion, "2.1.0");
-    EXPECT_TRUE(result.mPreinstalled);
+    EXPECT_TRUE(result.mPersistent);
     EXPECT_EQ(result.mState, ItemStateEnum::eFailed);
     EXPECT_EQ(result.mError.Value(), ErrorEnum::eRuntime);
     EXPECT_EQ(result.mError.Code(), 42);
@@ -201,7 +201,7 @@ TEST_F(CommonDatabaseTest, DeployableItemRoundTrip)
 
     EXPECT_TRUE(result.mError.IsNone());
     EXPECT_EQ(result.mError.Code(), 0);
-    EXPECT_FALSE(result.mPreinstalled);
+    EXPECT_FALSE(result.mPersistent);
 }
 
 TEST_F(CommonDatabaseTest, UpdateDeployableItem)

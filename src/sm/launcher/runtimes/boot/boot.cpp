@@ -170,7 +170,7 @@ Error BootRuntime::StartInstance(const InstanceInfo& instance, InstanceStatus& s
     mPending->mManifestDigest              = instance.mManifestDigest;
     mPending->mState                       = InstanceStateEnum::eActivating;
     mPending->mPartitionIndex              = GetNextPartitionIndex(mInstalled.mPartitionIndex.GetValue());
-    mPending->mPreinstalled                = instance.mPreinstalled;
+    mPending->mPersistent                  = instance.mPersistent;
 
     if (auto err = StoreData(cPendingInstance, *mPending); !err.IsNone()) {
         mPending->mError = AOS_ERROR_WRAP(err);
@@ -272,7 +272,7 @@ Error BootRuntime::InitInstalledData()
     if (!std::filesystem::exists(GetPath(cInstalledInstance))) {
         mInstalled.mPartitionIndex.SetValue(mCurrentPartition);
         static_cast<InstanceIdent&>(mInstalled) = mDefaultInstanceIdent;
-        mInstalled.mPreinstalled                = true;
+        mInstalled.mPersistent                  = true;
 
         auto [version, err] = GetPartitionVersion(mCurrentPartition);
         if (!err.IsNone()) {
@@ -498,7 +498,7 @@ void BootRuntime::ToInstanceStatus(const BootData& data, InstanceStatus& status)
     status.mState                       = data.mState;
     status.mRuntimeID                   = mRuntimeInfo.mRuntimeID;
     status.mType                        = UpdateItemTypeEnum::eComponent;
-    status.mPreinstalled                = data.mPreinstalled;
+    status.mPersistent                  = data.mPersistent;
 }
 
 Error BootRuntime::InstallPendingUpdate()
@@ -638,7 +638,7 @@ Error BootRuntime::StoreData(const std::string_view filename, const BootData& da
         (void)json->set("state", data.mState.ToString().CStr());
         (void)json->set("type", data.mType.ToString().CStr());
         (void)json->set("version", data.mVersion.CStr());
-        (void)json->set("preinstalled", data.mPreinstalled);
+        (void)json->set("persistent", data.mPersistent);
 
         if (data.mPartitionIndex.HasValue()) {
             (void)json->set("partitionIndex", data.mPartitionIndex.GetValue());
@@ -690,8 +690,10 @@ Error BootRuntime::LoadData(const std::string_view filename, BootData& data) con
             data.mPartitionIndex.SetValue(object.GetValue<size_t>("partitionIndex"));
         }
 
-        data.mPreinstalled = object.GetValue<bool>("preinstalled");
-        data.mType         = UpdateItemTypeEnum::eComponent;
+        // Data stored by older versions has the persistent flag under the legacy preinstalled key.
+        data.mPersistent
+            = object.Has("persistent") ? object.GetValue<bool>("persistent") : object.GetValue<bool>("preinstalled");
+        data.mType = UpdateItemTypeEnum::eComponent;
     } catch (const std::exception& e) {
         return AOS_ERROR_WRAP(common::utils::ToAosError(e));
     }

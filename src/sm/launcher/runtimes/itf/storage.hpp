@@ -18,7 +18,7 @@ namespace aos::sm::launcher::runtimes {
 /**
  * Runtime instance data.
  *
- * Instance is identified by runtime ID, instance ident (except the preinstalled flag) and version: a runtime may keep
+ * Instance is identified by runtime ID, instance ident (except the persistent flag) and version: a runtime may keep
  * several versions of the same instance, e.g. the current and the pending one during update.
  */
 struct RuntimeInstanceData : public InstanceIdent {
@@ -26,7 +26,7 @@ struct RuntimeInstanceData : public InstanceIdent {
     StaticString<oci::cDigestLen> mManifestDigest;
     InstanceState                 mState;
     Error                         mError;
-    bool                          mPreinstalled {};
+    bool                          mPersistent {};
 
     /**
      * Compares runtime instance data.
@@ -39,7 +39,7 @@ struct RuntimeInstanceData : public InstanceIdent {
     {
         return static_cast<const InstanceIdent&>(lhs) == static_cast<const InstanceIdent&>(rhs)
             && lhs.mRuntimeID == rhs.mRuntimeID && lhs.mManifestDigest == rhs.mManifestDigest
-            && lhs.mState == rhs.mState && lhs.mError == rhs.mError && lhs.mPreinstalled == rhs.mPreinstalled
+            && lhs.mState == rhs.mState && lhs.mError == rhs.mError && lhs.mPersistent == rhs.mPersistent
             && String(lhs.mError.Message()) == rhs.mError.Message();
     }
 

@@ -879,7 +879,7 @@ Error ConvertFromProto(
 Error ConvertFromProto(const servicemanager::v5::InstanceStatus& src, const String& nodeID, aos::InstanceStatus& dst)
 {
     static_cast<InstanceIdent&>(dst) = pbconvert::ConvertToAos(src.instance());
-    dst.mPreinstalled                = src.preinstalled();
+    dst.mPersistent                  = src.persistent();
 
     if (auto err = dst.mNodeID.Assign(nodeID.CStr()); !err.IsNone()) {
         return AOS_ERROR_WRAP(err);
@@ -1009,7 +1009,7 @@ void ConvertToProto(const ResourceInfo& src, servicemanager::v5::ResourceInfo& d
 void ConvertToProto(const InstanceStatus& src, servicemanager::v5::InstanceStatus& dst)
 {
     dst.mutable_instance()->CopyFrom(ConvertToProto(static_cast<const InstanceIdent&>(src)));
-    dst.set_preinstalled(src.mPreinstalled);
+    dst.set_persistent(src.mPersistent);
     dst.set_runtime_id(src.mRuntimeID.CStr());
     dst.set_manifest_digest(src.mManifestDigest.CStr());
 

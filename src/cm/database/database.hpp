@@ -331,7 +331,7 @@ public:
     RetWithError<updatemanager::UpdateState> GetUpdateState() override;
 
 private:
-    static constexpr int  cVersion    = 3;
+    static constexpr int  cVersion    = 4;
     static constexpr auto cDBFileName = "cm.db";
 
     enum class StorageStateInstanceInfoColumns : int {

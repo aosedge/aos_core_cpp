@@ -135,7 +135,7 @@ private:
         StaticString<oci::cDigestLen> mManifestDigest;
         Error                         mError;
         Optional<size_t>              mPartitionIndex;
-        bool                          mPreinstalled {};
+        bool                          mPersistent {};
     };
 
     virtual std::shared_ptr<PartitionManagerItf> CreatePartitionManager() const;

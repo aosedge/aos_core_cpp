@@ -56,7 +56,7 @@ std::ostream& operator<<(std::ostream& os, const String& str)
 
 std::ostream& operator<<(std::ostream& os, const InstanceStatus& info)
 {
-    return os << info.mItemID << ":" << info.mSubjectID << ":" << info.mInstance << info.mPreinstalled << ":"
+    return os << info.mItemID << ":" << info.mSubjectID << ":" << info.mInstance << info.mPersistent << ":"
               << info.mNodeID << ":" << info.mRuntimeID << ":" << info.mManifestDigest << ":" << info.mVersion;
 }
 
@@ -342,7 +342,7 @@ public:
     std::atomic_bool mFailRemove {};
 
 private:
-    // Matches the database primary key: the preinstalled flag is not part of it.
+    // Matches the database primary key: the persistent flag is not part of it.
     std::vector<runtimes::RuntimeInstanceData>::iterator Find(const String& runtimeID, const InstanceIdent& ident)
     {
         return std::find_if(mInstances.begin(), mInstances.end(), [&](const auto& instance) {
@@ -385,14 +385,14 @@ std::string GetExpectedRuntimeID()
 
 runtimes::RuntimeInstanceData CreateRuntimeInstance(const std::string& itemID, const std::string& subjectID,
     const std::string& manifestDigest, const std::string& version, InstanceState state, const Error& error = {},
-    bool preinstalled = false)
+    bool persistent = false)
 {
     runtimes::RuntimeInstanceData instance;
 
     instance.mItemID         = itemID.c_str();
     instance.mSubjectID      = subjectID.c_str();
     instance.mType           = UpdateItemTypeEnum::eComponent;
-    instance.mPreinstalled   = preinstalled;
+    instance.mPersistent     = persistent;
     instance.mRuntimeID      = GetExpectedRuntimeID().c_str();
     instance.mManifestDigest = manifestDigest.c_str();
     instance.mVersion        = version.c_str();
@@ -562,7 +562,7 @@ protected:
     {
         auto instance = CreateInstance("itemId", "manifestDigest", "1.0.0");
 
-        instance->mPreinstalled = true;
+        instance->mPersistent = true;
 
         return instance;
     }
@@ -645,7 +645,7 @@ TEST_F(RootfsRuntimeTest, NoUpdate)
     EXPECT_STREQ(statuses[0].mSubjectID.CStr(), "subjectId");
     EXPECT_STREQ(statuses[0].mManifestDigest.CStr(), "manifestDigest");
     EXPECT_STREQ(statuses[0].mVersion.CStr(), "1.0.0");
-    EXPECT_TRUE(statuses[0].mPreinstalled);
+    EXPECT_TRUE(statuses[0].mPersistent);
 
     EXPECT_TRUE(GetWorkingDirFiles().empty());
     EXPECT_EQ(mStorage.GetInstances(), std::vector {CreateCurrent()});
@@ -685,7 +685,7 @@ TEST_F(RootfsRuntimeTest, DefaultCurrentInstanceIsCreated)
     EXPECT_STREQ(onStartStatuses[0].mItemID.CStr(), "rootfs");
     EXPECT_STREQ(onStartStatuses[0].mSubjectID.CStr(), "nodeType");
     EXPECT_STREQ(onStartStatuses[0].mVersion.CStr(), "1.0.0");
-    EXPECT_TRUE(onStartStatuses[0].mPreinstalled);
+    EXPECT_TRUE(onStartStatuses[0].mPersistent);
 
     const auto stored = mStorage.GetInstances();
 

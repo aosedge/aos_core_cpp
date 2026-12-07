@@ -80,13 +80,13 @@ Error ParseAosIdentity(const common::utils::CaseInsensitiveObjectWrapper& json, 
     return ErrorEnum::eNone;
 }
 
-Error ToJSON(const InstanceIdent& instanceIdent, Poco::JSON::Object& json, bool preinstalled)
+Error ToJSON(const InstanceIdent& instanceIdent, Poco::JSON::Object& json, bool persistent)
 {
     try {
         {
             AosIdentity identity;
 
-            if (preinstalled) {
+            if (persistent) {
                 identity.mCodename = instanceIdent.mItemID.CStr();
             } else {
                 identity.mID = instanceIdent.mItemID.CStr();
@@ -98,7 +98,7 @@ Error ToJSON(const InstanceIdent& instanceIdent, Poco::JSON::Object& json, bool 
         {
             AosIdentity identity;
 
-            if (preinstalled) {
+            if (persistent) {
                 identity.mCodename = instanceIdent.mSubjectID.CStr();
             } else {
                 identity.mID = instanceIdent.mSubjectID.CStr();

@@ -238,7 +238,7 @@ TEST_F(CloudProtocolUnitStatus, Items)
     EXPECT_EQ(common::utils::Stringify(json), cJSON);
 }
 
-TEST_F(CloudProtocolUnitStatus, PreinstalledItems)
+TEST_F(CloudProtocolUnitStatus, PersistentItems)
 {
     constexpr auto cJSON
         = R"({"messageType":"unitStatus","correlationId":"id","isDeltaInfo":false,"items":[)"
@@ -264,11 +264,11 @@ TEST_F(CloudProtocolUnitStatus, PreinstalledItems)
     unitStatus->mUpdateItems->Back().mState   = ItemStateEnum::eInstalled;
 
     unitStatus->mUpdateItems->EmplaceBack();
-    unitStatus->mUpdateItems->Back().mItemID       = "itemID3";
-    unitStatus->mUpdateItems->Back().mType         = UpdateItemTypeEnum::eComponent;
-    unitStatus->mUpdateItems->Back().mVersion      = "version1";
-    unitStatus->mUpdateItems->Back().mState        = ItemStateEnum::eFailed;
-    unitStatus->mUpdateItems->Back().mPreinstalled = true;
+    unitStatus->mUpdateItems->Back().mItemID     = "itemID3";
+    unitStatus->mUpdateItems->Back().mType       = UpdateItemTypeEnum::eComponent;
+    unitStatus->mUpdateItems->Back().mVersion    = "version1";
+    unitStatus->mUpdateItems->Back().mState      = ItemStateEnum::eFailed;
+    unitStatus->mUpdateItems->Back().mPersistent = true;
 
     auto json = Poco::makeShared<Poco::JSON::Object>(Poco::JSON_PRESERVE_KEY_ORDER);
 
@@ -352,7 +352,7 @@ TEST_F(CloudProtocolUnitStatus, Instances)
     EXPECT_EQ(common::utils::Stringify(json), cJSON);
 }
 
-TEST_F(CloudProtocolUnitStatus, PreinstalledInstances)
+TEST_F(CloudProtocolUnitStatus, PersistentInstances)
 {
     constexpr auto cJSON = R"({"messageType":"unitStatus","correlationId":"id","isDeltaInfo":false,"instances":[)"
                            R"({"item":{"id":"itemID1","type":"service"},"subject":{"id":"subjectID1"},)"
@@ -402,11 +402,11 @@ TEST_F(CloudProtocolUnitStatus, PreinstalledInstances)
     }
 
     unitStatus->mInstances->EmplaceBack();
-    unitStatus->mInstances->Back().mItemID       = "itemID2";
-    unitStatus->mInstances->Back().mType         = UpdateItemTypeEnum::eComponent;
-    unitStatus->mInstances->Back().mSubjectID    = "subjectID2";
-    unitStatus->mInstances->Back().mVersion      = "version2";
-    unitStatus->mInstances->Back().mPreinstalled = true;
+    unitStatus->mInstances->Back().mItemID     = "itemID2";
+    unitStatus->mInstances->Back().mType       = UpdateItemTypeEnum::eComponent;
+    unitStatus->mInstances->Back().mSubjectID  = "subjectID2";
+    unitStatus->mInstances->Back().mVersion    = "version2";
+    unitStatus->mInstances->Back().mPersistent = true;
 
     {
         ASSERT_TRUE(sInstanceStatusStorage.EmplaceBack().IsNone());

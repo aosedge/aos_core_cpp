@@ -210,7 +210,7 @@ void Instance::GetStatus(InstanceStatus& status) const
 
     static_cast<InstanceIdent&>(status) = static_cast<const InstanceIdent&>(mInstanceInfo);
     status.mVersion                     = mInstanceInfo.mVersion;
-    status.mPreinstalled                = false;
+    status.mPersistent                  = false;
     status.mRuntimeID                   = mInstanceInfo.mRuntimeID;
     status.mManifestDigest              = mInstanceInfo.mManifestDigest;
     status.mState                       = mRunStatus.mState;

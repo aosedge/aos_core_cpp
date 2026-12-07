@@ -445,7 +445,7 @@ Error RootfsRuntime::StartInstance(const InstanceInfo& instance, InstanceStatus&
         if (!found) {
             static_cast<InstanceIdent&>(status) = static_cast<const InstanceIdent&>(instance);
             status.mManifestDigest              = instance.mManifestDigest;
-            status.mPreinstalled                = instance.mPreinstalled;
+            status.mPersistent                  = instance.mPersistent;
             status.mRuntimeID                   = mRuntimeInfo.mRuntimeID;
             status.mState                       = InstanceStateEnum::eActivating;
             status.mError                       = ErrorEnum::eNone;
@@ -1081,7 +1081,7 @@ Error RootfsRuntime::RestoreDefaultCurrent()
     instance.mRuntimeID                   = mRuntimeInfo.mRuntimeID;
     instance.mVersion                     = version;
     instance.mState                       = InstanceStateEnum::eActive;
-    instance.mPreinstalled                = true;
+    instance.mPersistent                  = true;
 
     if (!mCurrent.mItemID.IsEmpty()) {
         err = mStorage->RemoveRuntimeInstance(mCurrent.mRuntimeID, mCurrent);
@@ -1266,7 +1266,7 @@ void RootfsRuntime::FillInstanceStatus(const runtimes::RuntimeInstanceData& inst
     status.mRuntimeID                   = mRuntimeInfo.mRuntimeID;
     status.mManifestDigest              = instance.mManifestDigest;
     status.mType                        = UpdateItemTypeEnum::eComponent;
-    status.mPreinstalled                = instance.mPreinstalled;
+    status.mPersistent                  = instance.mPersistent;
 }
 
 Error RootfsRuntime::GetImageManifest(const String& digest, oci::ImageManifest& manifest) const
@@ -1436,7 +1436,7 @@ Error RootfsRuntime::PrepareUpdate(const InstanceInfo& instance)
             return AOS_ERROR_WRAP(Error(ErrorEnum::eAlreadyExist, "rootfs version is already installed"));
         }
 
-        // Storage key doesn't include manifest digest and preinstalled flag, and the trial boot is verified by version
+        // Storage key doesn't include manifest digest and persistent flag, and the trial boot is verified by version
         // only: a different image with the installed version can't be updated.
         return AOS_ERROR_WRAP(Error(ErrorEnum::eInvalidArgument, "other image with installed rootfs version"));
     }
@@ -1475,7 +1475,7 @@ Error RootfsRuntime::PrepareUpdate(const InstanceInfo& instance)
         pending.mRuntimeID                   = mRuntimeInfo.mRuntimeID;
         pending.mManifestDigest              = instance.mManifestDigest;
         pending.mState                       = InstanceStateEnum::eActivating;
-        pending.mPreinstalled                = instance.mPreinstalled;
+        pending.mPersistent                  = instance.mPersistent;
 
         err = mStorage->AddRuntimeInstance(pending);
         if (err.IsNone()) {

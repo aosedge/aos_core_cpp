@@ -119,7 +119,7 @@ The runtime is configured in the SM `runtimes` section:
 
 | Data                                                                            | Where            | Written by    |
 | ------------------------------------------------------------------------------- | ---------------- | ------------- |
-| Current instance: ident, manifestDigest, version, preinstalled, state `eActive` | SM storage       | SM            |
+| Current instance: ident, manifestDigest, version, persistent, state `eActive`   | SM storage       | SM            |
 | Pending instance: ident, manifestDigest, version, state, error                  | SM storage       | SM            |
 | Update progress: `state`, `type`, `reason`                                      | `update_state`   | SM, initramfs |
 | Update image                                                                    | `image.squashfs` | SM            |
@@ -127,11 +127,11 @@ The runtime is configured in the SM `runtimes` section:
 ### Instances
 
 The runtime instances are stored in the SM storage `runtimeInstances` table, keyed by runtime ID, instance ident
-(except the preinstalled flag) and version:
+(except the persistent flag) and version:
 
 - **current instance** - the installed rootfs, state `eActive`. If it doesn't exist (first start), it is created from
   the version file with the default ident: item ID is the runtime type, subject ID is the node type, the instance is
-  preinstalled;
+  persistent;
 - **pending instance** - the update, state `eActivating` while in progress. When the update fails, the pending
   instance is kept in storage as `eFailed` with the error, and it is reported on every SM start. It is removed when the
   instance is stopped or replaced by another update. A failed apply is retried by initramfs.
@@ -206,7 +206,7 @@ changes the state. Initramfs doesn't verify the image, it relies on the verifica
 
 ## Update flow
 
-1. SM storage stores the current rootfs instance: itemId, subjectId, instance, manifestDigest, version, preinstalled,
+1. SM storage stores the current rootfs instance: itemId, subjectId, instance, manifestDigest, version, persistent,
    state `eActive`.
 2. On update (`StartInstance` for a new instance, see [Start instance](#start-instance)):
    1. the manifest and the update type are validated. On error the previous update is kept;
