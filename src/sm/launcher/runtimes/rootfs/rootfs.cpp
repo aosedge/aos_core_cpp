@@ -4,10 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <unistd.h>
-
 #include <algorithm>
-#include <cerrno>
 #include <filesystem>
 #include <fstream>
 #include <locale>
@@ -16,11 +13,11 @@
 #include <string_view>
 
 #include <Poco/String.h>
-#include <Poco/StringTokenizer.h>
 
 #include <core/common/tools/fs.hpp>
 #include <core/common/tools/logger.hpp>
 
+#include <common/utils/filesystem.hpp>
 #include <common/utils/utils.hpp>
 
 #include <sm/launcher/runtimes/utils/utils.hpp>
@@ -36,11 +33,9 @@ namespace {
  * Consts
  **********************************************************************************************************************/
 
-constexpr auto cFilePerm                   = 0600;
 constexpr auto cSHA256Algorithm            = "sha256";
 constexpr auto cImageExtension             = ".squashfs";
 constexpr auto cImageFileName              = "image.squashfs";
-constexpr auto cTmpExtension               = ".tmp";
 constexpr auto cMediaTypeAppPrefix         = "application/";
 constexpr auto cFullMediaTypePrefix        = "vnd.aos.image.component.full";
 constexpr auto cIncrementalMediaTypePrefix = "vnd.aos.image.component.inc";
@@ -56,73 +51,12 @@ constexpr auto cIncrementalUpdateType      = "incremental";
 // All paths below are built from the working dir and version file path provided by SM config, which is trusted root
 // owned configuration, and constant file names. NOSONAR comments mark path injection false positives on these sinks.
 
-std::filesystem::path GetTmpPath(const std::filesystem::path& path)
-{
-    auto tmpPath = path;
-
-    tmpPath += cTmpExtension;
-
-    return tmpPath;
-}
-
 // Keeps the first error: the error is assigned only if no error is stored yet.
 void KeepFirstError(Error& firstErr, const Error& err)
 {
     if (firstErr.IsNone()) {
         firstErr = err;
     }
-}
-
-Error RemoveFile(const std::filesystem::path& path)
-{
-    if (unlink(path.c_str()) != 0 && errno != ENOENT) { // NOSONAR
-        return Error(errno, "can't remove file");
-    }
-
-    return ErrorEnum::eNone;
-}
-
-Error RemoveFileDurable(const fs::FSPlatformItf& fsPlatform, const std::filesystem::path& path)
-{
-    if (auto err = RemoveFile(path); !err.IsNone()) {
-        return err;
-    }
-
-    return fsPlatform.Sync(path.parent_path().c_str(), false);
-}
-
-// Makes file content durable: syncs temporary file, then atomically renames it to the destination path and syncs
-// parent directory. On error temporary file is removed.
-Error CommitFile(
-    const fs::FSPlatformItf& fsPlatform, const std::filesystem::path& tmpPath, const std::filesystem::path& path)
-{
-    auto err = fsPlatform.Sync(tmpPath.c_str(), false);
-
-    if (err.IsNone() && rename(tmpPath.c_str(), path.c_str()) != 0) { // NOSONAR
-        err = Error(errno, "can't rename file");
-    }
-
-    if (!err.IsNone()) {
-        (void)RemoveFile(tmpPath);
-
-        return err;
-    }
-
-    return fsPlatform.Sync(path.parent_path().c_str(), false);
-}
-
-Error WriteFileDurable(
-    const fs::FSPlatformItf& fsPlatform, const std::filesystem::path& path, const std::string& content)
-{
-    const auto tmpPath = GetTmpPath(path);
-
-    if (auto err = fs::WriteStringToFile(tmpPath.c_str(), content.c_str(), cFilePerm); !err.IsNone()) {
-        (void)RemoveFile(tmpPath);
-
-        return err;
-    }
-
-    return CommitFile(fsPlatform, tmpPath, path);
 }
 
 Error ParseSHA256Digest(const String& digest, Array<uint8_t>& hash)
@@ -154,37 +88,9 @@ std::string ErrorToString(const Error& err)
     return err.StrValue();
 }
 
-RetWithError<StaticString<cVersionLen>> GetCurrentVersion(const std::string& versionFilePath)
-{
-    std::ifstream versionFile(versionFilePath); // NOSONAR
-    if (!versionFile.is_open()) {
-        return {{}, Error(ErrorEnum::eNotFound, "version file not found")};
-    }
-
-    std::string versionFileContent;
-    (void)std::getline(versionFile, versionFileContent);
-
-    Poco::StringTokenizer tokenizer(versionFileContent, "=", Poco::StringTokenizer::TOK_TRIM);
-
-    if (tokenizer.count() != 2 || tokenizer[0] != "VERSION") {
-        return {{}, Error(ErrorEnum::eInvalidArgument, "invalid version file format")};
-    }
-
-    std::string version = tokenizer[1].c_str();
-    (void)Poco::removeInPlace(version, '"');
-
-    StaticString<cVersionLen> versionStr;
-
-    if (auto err = versionStr.Assign(version.c_str()); !err.IsNone()) {
-        return {{}, AOS_ERROR_WRAP(err)};
-    }
-
-    return versionStr;
-}
-
 Error VerifyRootfsVersion(const std::string& versionFilePath, const String& expectedVersion)
 {
-    auto [version, err] = GetCurrentVersion(versionFilePath);
+    auto [version, err] = utils::GetCurrentVersion(versionFilePath);
     if (!err.IsNone()) {
         return AOS_ERROR_WRAP(err);
     }
@@ -676,7 +582,7 @@ Error RootfsRuntime::LoadInstances()
     }
 
     if (mHasUpdateState && mUpdateState == UpdateStateEnum::eApplied) {
-        auto [version, err] = GetCurrentVersion(mRootfsConfig.mVersionFilePath);
+        auto [version, err] = utils::GetCurrentVersion(mRootfsConfig.mVersionFilePath);
 
         // The version file read error is processed with the applied state: it doesn't fail SM start.
         if (!err.IsNone()) {
@@ -857,7 +763,7 @@ Error RootfsRuntime::ProcessUntracked(Array<InstanceStatus>& statuses)
 
     // Applied state is kept until the current instance is restored: the applied rootfs can't be detected without it.
     if (mUpdateState == UpdateStateEnum::eApplied) {
-        auto [version, err] = GetCurrentVersion(mRootfsConfig.mVersionFilePath);
+        auto [version, err] = utils::GetCurrentVersion(mRootfsConfig.mVersionFilePath);
         if (!err.IsNone()) {
             return ProcessVersionReadError(statuses, AOS_ERROR_WRAP(err));
         }
@@ -915,7 +821,7 @@ Error RootfsRuntime::ProcessApplyFailed(Array<InstanceStatus>& statuses)
 // cloud sends the desired instance again.
 Error RootfsRuntime::ProcessApplied(Array<InstanceStatus>& statuses)
 {
-    auto [version, err] = GetCurrentVersion(mRootfsConfig.mVersionFilePath);
+    auto [version, err] = utils::GetCurrentVersion(mRootfsConfig.mVersionFilePath);
     if (!err.IsNone()) {
         return ProcessVersionReadError(statuses, AOS_ERROR_WRAP(err));
     }
@@ -1070,7 +976,7 @@ Error RootfsRuntime::PromotePending()
 // current instance is removed, the default one is created on next start.
 Error RootfsRuntime::RestoreDefaultCurrent()
 {
-    auto [version, err] = GetCurrentVersion(mRootfsConfig.mVersionFilePath);
+    auto [version, err] = utils::GetCurrentVersion(mRootfsConfig.mVersionFilePath);
     if (!err.IsNone()) {
         return err;
     }
@@ -1162,7 +1068,7 @@ Error RootfsRuntime::StoreUpdateState(UpdateStateEnum state, const std::string& 
 
     LOG_DBG() << "Store rootfs update state" << Log::Field("state", UpdateState(state));
 
-    if (auto err = WriteFileDurable(mFSPlatform, GetPath(cUpdateStateFileName), content.str()); !err.IsNone()) {
+    if (auto err = common::utils::WriteFileDurable(GetPath(cUpdateStateFileName), content.str()); !err.IsNone()) {
         return AOS_ERROR_WRAP(err);
     }
 
@@ -1311,22 +1217,22 @@ Error RootfsRuntime::CopyImage(const oci::ImageManifest& manifest) const
               << Log::Field("path", imageArchivePath.CStr());
 
     const auto imagePath = GetPath(cImageFileName);
-    const auto tmpPath   = GetTmpPath(imagePath);
+    const auto tmpPath   = common::utils::GetTmpPath(imagePath);
 
     if (std::error_code ec; !std::filesystem::copy_file(
             imageArchivePath.CStr(), tmpPath, std::filesystem::copy_options::overwrite_existing, ec)) { // NOSONAR
-        (void)RemoveFile(tmpPath);
+        (void)common::utils::RemoveFile(tmpPath);
 
         return AOS_ERROR_WRAP(Error(ec.value(), "can't copy image"));
     }
 
     if (auto err = VerifyImage(tmpPath, layer.mSize, hash); !err.IsNone()) {
-        (void)RemoveFile(tmpPath);
+        (void)common::utils::RemoveFile(tmpPath);
 
         return AOS_ERROR_WRAP(err);
     }
 
-    if (auto err = CommitFile(mFSPlatform, tmpPath, imagePath); !err.IsNone()) {
+    if (auto err = common::utils::CommitFile(tmpPath, imagePath); !err.IsNone()) {
         return AOS_ERROR_WRAP(err);
     }
 
@@ -1356,7 +1262,7 @@ Error RootfsRuntime::VerifyImage(const std::filesystem::path& path, size_t size,
 // state file remains. Images and temporary files removal errors don't stop cleanup, the first error is returned.
 Error RootfsRuntime::ClearUpdateArtifacts()
 {
-    if (auto err = AOS_ERROR_WRAP(RemoveFileDurable(mFSPlatform, GetPath(cUpdateStateFileName))); !err.IsNone()) {
+    if (auto err = AOS_ERROR_WRAP(common::utils::RemoveFileDurable(GetPath(cUpdateStateFileName))); !err.IsNone()) {
         LOG_ERR() << "Failed to remove update state" << Log::Field(err);
 
         return err;
@@ -1383,8 +1289,8 @@ Error RootfsRuntime::ClearUpdateArtifacts()
     std::filesystem::directory_iterator it(mRootfsConfig.mWorkingDir, ec);
 
     while (!ec && it != std::filesystem::directory_iterator()) {
-        if (const auto& path = it->path(); path.extension() == cImageExtension || path.extension() == cTmpExtension) {
-            handleErr(AOS_ERROR_WRAP(RemoveFile(path)), "Failed to remove update artifact");
+        if (const auto& path = it->path(); path.extension() == cImageExtension || common::utils::IsTmpPath(path)) {
+            handleErr(AOS_ERROR_WRAP(common::utils::RemoveFile(path)), "Failed to remove update artifact");
         }
 
         (void)it.increment(ec);
@@ -1394,7 +1300,7 @@ Error RootfsRuntime::ClearUpdateArtifacts()
         handleErr(AOS_ERROR_WRAP(Error(ec.value(), "can't iterate working dir")), "Failed to iterate working dir");
     }
 
-    handleErr(AOS_ERROR_WRAP(mFSPlatform.Sync(mRootfsConfig.mWorkingDir.c_str(), false)), "Failed to sync working dir");
+    handleErr(AOS_ERROR_WRAP(common::utils::SyncPath(mRootfsConfig.mWorkingDir)), "Failed to sync working dir");
 
     return firstErr;
 }
