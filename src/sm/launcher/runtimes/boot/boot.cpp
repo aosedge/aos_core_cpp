@@ -6,7 +6,6 @@
 
 #include <filesystem>
 #include <fstream>
-#include <regex>
 #include <stdexcept>
 
 #include <core/common/tools/logger.hpp>
@@ -441,10 +440,8 @@ RetWithError<std::string> BootRuntime::GetPartitionVersion(size_t partitionIndex
     LOG_DBG() << "Mount partition" << Log::Field("partition", partition.c_str())
               << Log::Field("mountDst", mountDst.c_str());
 
-    std::string version;
-
     if (auto err = fs::MakeDirAll(mountDst.c_str()); !err.IsNone()) {
-        return {version, AOS_ERROR_WRAP(err)};
+        return {{}, AOS_ERROR_WRAP(err)};
     }
 
     auto cleanup = DeferRelease(&mountDst, [](const auto* path) { (void)fs::RemoveAll(path->c_str()); });
@@ -452,11 +449,11 @@ RetWithError<std::string> BootRuntime::GetPartitionVersion(size_t partitionIndex
     PartInfo partInfo;
 
     if (auto err = mPartitionManager->GetPartInfo(partition, partInfo); !err.IsNone()) {
-        return {version, AOS_ERROR_WRAP(err)};
+        return {{}, AOS_ERROR_WRAP(err)};
     }
 
     if (auto err = mPartitionManager->Mount(partInfo, mountDst.c_str(), MS_RDONLY); !err.IsNone()) {
-        return {version, AOS_ERROR_WRAP(err)};
+        return {{}, AOS_ERROR_WRAP(err)};
     }
 
     auto umount = DeferRelease(&mountDst, [this](const auto* path) {
@@ -469,26 +466,14 @@ RetWithError<std::string> BootRuntime::GetPartitionVersion(size_t partitionIndex
 
     LOG_DBG() << "Read version file" << Log::Field("path", versionFilePath.c_str());
 
-    std::ifstream versionFile(versionFilePath);
-    if (!versionFile.is_open()) {
-        return {version, AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "can't open version file"))};
+    auto [version, err] = utils::GetCurrentVersion(versionFilePath.string());
+    if (!err.IsNone()) {
+        return {{}, AOS_ERROR_WRAP(err)};
     }
 
-    std::string line;
+    LOG_DBG() << "Partition version" << Log::Field("version", version);
 
-    (void)std::getline(versionFile, line);
-
-    LOG_DBG() << "Version file content" << Log::Field("line", line.c_str());
-
-    std::regex versionRegex(R"(VERSION\s*=\s*\"(.+)\")");
-
-    if (std::smatch match; std::regex_search(line, match, versionRegex) && match.size() == 2) {
-        version = match[1];
-    } else {
-        return {version, AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "invalid version file format"))};
-    }
-
-    return version;
+    return std::string(version.CStr());
 }
 
 void BootRuntime::ToInstanceStatus(const BootData& data, InstanceStatus& status) const
