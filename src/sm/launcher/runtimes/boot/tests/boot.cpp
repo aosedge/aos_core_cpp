@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,8 @@
 #include <common/tests/utils/partition.hpp>
 #include <common/utils/exception.hpp>
 #include <common/utils/exec.hpp>
+#include <common/utils/filesystem.hpp>
+#include <common/utils/json.hpp>
 #include <common/utils/time.hpp>
 
 #include <sm/launcher/runtimes/rootfs/rootfs.hpp>
@@ -87,6 +90,17 @@ private:
     std::shared_ptr<PartitionManagerMock> mPartitionManager;
     std::shared_ptr<MockBootController>   mMockBootController;
 };
+
+bool HasTmpFiles(const std::filesystem::path& dir)
+{
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        if (common::utils::IsTmpPath(entry.path())) {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 } // namespace
 
@@ -674,6 +688,133 @@ TEST_F(BootRuntimeTest, InvalidVersionFileFailsStart)
 
         EXPECT_FALSE(std::filesystem::exists(cInstalledInstance)) << content;
     }
+}
+
+TEST_F(BootRuntimeTest, PendingStoreFailureSkipsInstall)
+{
+    ExpectVersionFileRead(R"(VERSION="1.0.0")");
+
+    auto err = mBootRuntime.Init(
+        mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver, mSystemdConn);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = mBootRuntime.Start();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_FALSE(HasTmpFiles(cBootRuntimeWorkingDir));
+
+    // The temporary file can't be written.
+    std::filesystem::create_directories(common::utils::GetTmpPath(cPendingInstance));
+
+    EXPECT_CALL(mItemInfoProvider, GetBlobPath).Times(0);
+    EXPECT_CALL(*mPartitionManager, InstallImage).Times(0);
+    EXPECT_CALL(*mMockBootController, SetMainBoot).Times(0);
+
+    auto instance             = std::make_unique<InstanceInfo>();
+    instance->mManifestDigest = "updateDigest";
+    instance->mItemID         = "item1";
+    instance->mSubjectID      = "subject1";
+    instance->mInstance       = 1;
+    instance->mType           = UpdateItemTypeEnum::eComponent;
+
+    auto status = std::make_unique<InstanceStatus>();
+
+    err = mBootRuntime.StartInstance(*instance, *status);
+    EXPECT_FALSE(err.IsNone());
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+    EXPECT_FALSE(std::filesystem::exists(cPendingInstance));
+
+    std::vector<StaticString<cIDLen>> runtimesToReboot;
+
+    err = mStatusReceiver.GetRuntimesToReboot(runtimesToReboot, std::chrono::milliseconds(100));
+    EXPECT_TRUE(err.Is(ErrorEnum::eTimeout)) << tests::utils::ErrorToStr(err);
+
+    err = mBootRuntime.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, InstalledStoreFailureKeepsPendingState)
+{
+    constexpr auto cInstalled = R"({
+        "manifestDigest": "preinstalledDigest",
+        "itemId": "boot",
+        "subjectId": "nodeType",
+        "instance": 0,
+        "state": "active",
+        "version": "1.0.0",
+        "partitionIndex": 0,
+        "preinstalled": true
+    })";
+    constexpr auto cPending   = R"({
+        "itemId": "updateItem1",
+        "subjectId": "updateSubject1",
+        "instance": 1,
+        "manifestDigest": "updateDigest",
+        "state": "active",
+        "version": "1.0.1",
+        "partitionIndex": 1,
+        "preinstalled": false
+    })";
+
+    ASSERT_TRUE(common::utils::WriteFile(cInstalledInstance, cInstalled).IsNone());
+    ASSERT_TRUE(common::utils::WriteFile(cPendingInstance, cPending).IsNone());
+
+    // The temporary file can't be written.
+    const auto installedTmp = common::utils::GetTmpPath(cInstalledInstance);
+
+    std::filesystem::create_directories(installedTmp);
+
+    EXPECT_CALL(*mMockBootController, GetCurrentBoot).Times(2).WillRepeatedly(Return(1u));
+    EXPECT_CALL(*mMockBootController, GetMainBoot).Times(2).WillRepeatedly(Return(1u));
+    EXPECT_CALL(*mMockBootController, SetBootOK).Times(2).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mPartitionManager, CopyDevice(cPartition2.string(), cPartition1.string()))
+        .Times(2)
+        .WillRepeatedly(Return(ErrorEnum::eNone));
+
+    auto err = mBootRuntime.Init(
+        mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver, mSystemdConn);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = mBootRuntime.Start();
+    EXPECT_FALSE(err.IsNone());
+
+    EXPECT_EQ(common::utils::ReadFile(cInstalledInstance).mValue, cInstalled);
+    EXPECT_EQ(common::utils::ReadFile(cPendingInstance).mValue, cPending);
+
+    // The update is completed on next start.
+    std::filesystem::remove(installedTmp);
+
+    auto runtime = std::make_unique<TestBootRuntime>(mPartitionManager, mMockBootController);
+
+    err = runtime->Init(mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver, mSystemdConn);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = runtime->Start();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    std::vector<InstanceStatus> statuses;
+
+    err = mStatusReceiver.GetStatuses(statuses, std::chrono::seconds(1));
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    ASSERT_EQ(statuses.size(), 2u);
+    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eInactive);
+    EXPECT_STREQ(statuses[0].mManifestDigest.CStr(), "preinstalledDigest");
+    EXPECT_EQ(statuses[1].mState, InstanceStateEnum::eActive);
+    EXPECT_STREQ(statuses[1].mManifestDigest.CStr(), "updateDigest");
+
+    auto installedState = common::utils::ReadJsonFromFile(cInstalledInstance.string());
+    ASSERT_TRUE(installedState.mError.IsNone()) << tests::utils::ErrorToStr(installedState.mError);
+
+    EXPECT_EQ(
+        common::utils::CaseInsensitiveObjectWrapper(installedState.mValue).GetValue<std::string>("manifestDigest"),
+        "updateDigest");
+    EXPECT_FALSE(std::filesystem::exists(cPendingInstance));
+    EXPECT_FALSE(HasTmpFiles(cBootRuntimeWorkingDir));
+
+    err = runtime->Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
 }
 
 } // namespace aos::sm::launcher
