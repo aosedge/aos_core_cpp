@@ -30,4 +30,6 @@ DROP TABLE instances;
 
 ALTER TABLE instances_new RENAME TO instances;
 
+UPDATE SchemaVersion SET version = 7;
+
 COMMIT;

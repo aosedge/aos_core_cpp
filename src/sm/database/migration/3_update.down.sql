@@ -46,4 +46,6 @@ CREATE TABLE layers (
 
 ALTER TABLE network DROP COLUMN bridgeIfName;
 
+UPDATE SchemaVersion SET version = 2;
+
 COMMIT;

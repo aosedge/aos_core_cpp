@@ -30,4 +30,6 @@ CREATE TABLE IF NOT EXISTS imagemanager_blobs (
 CREATE INDEX IF NOT EXISTS imagemanager_blobs_digest ON imagemanager_blobs(digest);
 CREATE INDEX IF NOT EXISTS imagemanager_blobs_diffID ON imagemanager_blobs(diffID);
 
+UPDATE SchemaVersion SET version = 7;
+
 COMMIT;

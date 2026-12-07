@@ -16,4 +16,6 @@ CREATE TABLE IF NOT EXISTS runtimeInstances (
     PRIMARY KEY (runtimeID, itemID, subjectID, instance, type, version)
 );
 
+UPDATE SchemaVersion SET version = 6;
+
 COMMIT;
