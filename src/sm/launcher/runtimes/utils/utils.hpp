@@ -25,6 +25,14 @@ namespace aos::sm::launcher::utils {
 Error CreateRuntimeInfo(
     const std::string& runtimeType, const NodeInfo& nodeInfo, size_t maxInstances, RuntimeInfo& runtimeInfo);
 
+/**
+ * Returns version from version file: VERSION="<version>".
+ *
+ * @param versionFilePath version file path.
+ * @return RetWithError<StaticString<cVersionLen>>.
+ */
+RetWithError<StaticString<cVersionLen>> GetCurrentVersion(const std::string& versionFilePath);
+
 } // namespace aos::sm::launcher::utils
 
 #endif

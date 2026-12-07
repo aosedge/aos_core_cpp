@@ -21,7 +21,6 @@
 #include <core/sm/launcher/itf/instancestatusreceiver.hpp>
 #include <core/sm/launcher/itf/runtime.hpp>
 
-#include <common/utils/fsplatform.hpp>
 #include <sm/launcher/runtimes/config.hpp>
 #include <sm/launcher/runtimes/itf/storage.hpp>
 #include <sm/launcher/runtimes/utils/systemdrebooter.hpp>
@@ -234,7 +233,6 @@ private:
     InstanceStatusReceiverItf*                 mStatusReceiver {};
     runtimes::StorageItf*                      mStorage {};
     fs::FileInfoProviderItf*                   mFileInfoProvider {};
-    common::utils::FSPlatform                  mFSPlatform;
     utils::SystemdUpdateChecker                mUpdateChecker;
     utils::SystemdRebooter                     mRebooter;
     InstanceIdent                              mDefaultInstanceIdent;

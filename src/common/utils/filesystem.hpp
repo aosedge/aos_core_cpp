@@ -15,6 +15,7 @@
 #include <core/common/tools/error.hpp>
 
 namespace aos::common::utils {
+
 /**
  * Creates a temporary directory using mkdtemp.
  *
@@ -87,6 +88,66 @@ RetWithError<std::string> GetMountPoint(const std::string& dir);
  * @return RetWithError<std::string>.
  */
 RetWithError<std::string> GetBlockDevice(const std::string& path);
+
+/**
+ * Syncs file or directory content to the storage.
+ *
+ * @param path file or directory path.
+ * @param syncFS sync the whole file system containing the path instead of the path only.
+ * @return Error.
+ */
+Error SyncPath(const std::filesystem::path& path, bool syncFS = false);
+
+/**
+ * Returns temporary file path for the given path.
+ *
+ * @param path file path.
+ * @return std::filesystem::path.
+ */
+std::filesystem::path GetTmpPath(const std::filesystem::path& path);
+
+/**
+ * Checks if the path is a temporary file path.
+ *
+ * @param path file path.
+ * @return bool.
+ */
+bool IsTmpPath(const std::filesystem::path& path);
+
+/**
+ * Removes file. Missing file is not an error.
+ *
+ * @param path file path.
+ * @return Error.
+ */
+Error RemoveFile(const std::filesystem::path& path);
+
+/**
+ * Removes file and syncs parent directory. Missing file is not an error.
+ *
+ * @param path file path.
+ * @return Error.
+ */
+Error RemoveFileDurable(const std::filesystem::path& path);
+
+/**
+ * Makes file content durable: syncs temporary file, then atomically renames it to the destination path and syncs
+ * parent directory. On error temporary file is removed.
+ *
+ * @param tmpPath temporary file path.
+ * @param path destination file path.
+ * @return Error.
+ */
+Error CommitFile(const std::filesystem::path& tmpPath, const std::filesystem::path& path);
+
+/**
+ * Writes file durably through a temporary file. The file is created with owner read and write permissions.
+ *
+ * @param path file path.
+ * @param content file content.
+ * @return Error.
+ */
+Error WriteFileDurable(const std::filesystem::path& path, const std::string& content);
 
 } // namespace aos::common::utils
 
