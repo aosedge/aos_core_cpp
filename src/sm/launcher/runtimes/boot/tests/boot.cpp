@@ -5,6 +5,7 @@
  */
 
 #include <atomic>
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -1001,7 +1002,7 @@ TEST_F(BootRuntimeTest, StartFailsIfInstalledDataCantBeStored)
     InitRuntimeAndExpectOK();
 
     auto err = mBootRuntime.Start();
-    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+    EXPECT_TRUE(err.Is(Error(EISDIR))) << tests::utils::ErrorToStr(err);
 }
 
 TEST_F(BootRuntimeTest, StartFailsOnInvalidInstalledData)
@@ -1197,7 +1198,9 @@ TEST_F(BootRuntimeTest, UpdateSucceededFailsIfPendingDataCantBeRemoved)
 
     EXPECT_CALL(*mPartitionManager, CopyDevice(cPartition2.string(), cPartition1.string()))
         .WillOnce(Invoke([](const std::string&, const std::string&) {
+            // Directory can't be removed as a file.
             std::filesystem::remove(cPendingInstance);
+            std::filesystem::create_directory(cPendingInstance);
 
             return ErrorEnum::eNone;
         }));
@@ -1205,7 +1208,7 @@ TEST_F(BootRuntimeTest, UpdateSucceededFailsIfPendingDataCantBeRemoved)
     InitRuntimeAndExpectOK();
 
     auto err = mBootRuntime.Start();
-    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+    EXPECT_TRUE(err.Is(Error(EISDIR))) << tests::utils::ErrorToStr(err);
 }
 
 TEST_F(BootRuntimeTest, UpdateSucceededFailsIfInstalledDataCantBeStored)
@@ -1225,7 +1228,10 @@ TEST_F(BootRuntimeTest, UpdateSucceededFailsIfInstalledDataCantBeStored)
     InitRuntimeAndExpectOK();
 
     auto err = mBootRuntime.Start();
-    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+    EXPECT_TRUE(err.Is(Error(EISDIR))) << tests::utils::ErrorToStr(err);
+
+    // Pending data is kept to complete the update on next start.
+    EXPECT_TRUE(std::filesystem::exists(cPendingInstance));
 }
 
 TEST_F(BootRuntimeTest, StartInstanceOfInstalledReturnsInstalledStatus)
@@ -1303,17 +1309,15 @@ TEST_F(BootRuntimeTest, StartInstanceFailsIfPendingDataCantBeStored)
     // Pending data can't be written to a directory.
     std::filesystem::create_directory(cPendingInstance);
 
-    ExpectManifestBlob();
-    ExpectManifest();
-    ExpectLayerBlob();
-    ExpectInstallImage();
-    EXPECT_CALL(*mMockBootController, SetMainBoot(1)).WillOnce(Return(ErrorEnum::eNone));
+    // The update is not installed if its pending data is not stored.
+    EXPECT_CALL(*mPartitionManager, InstallImage).Times(0);
+    EXPECT_CALL(*mMockBootController, SetMainBoot).Times(0);
 
     auto instance = CreateUpdateInstance();
     auto status   = std::make_unique<InstanceStatus>();
 
     auto err = mBootRuntime.StartInstance(*instance, *status);
-    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+    EXPECT_TRUE(err.Is(Error(EISDIR))) << tests::utils::ErrorToStr(err);
 
     EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
 }
