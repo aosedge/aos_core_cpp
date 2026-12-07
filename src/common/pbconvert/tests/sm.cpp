@@ -412,6 +412,7 @@ TEST_F(PBConvertSMTest, ConvertRequestLogToInstanceLogRequest)
 
     log.mCorrelationID = "log-id-2";
     log.mFilter.mItemID.SetValue("item1");
+    log.mFilter.mVersion.SetValue("1.0.0");
     log.mFilter.mSubjectID.SetValue("subject1");
     log.mFilter.mInstance.SetValue(3);
 
@@ -423,6 +424,7 @@ TEST_F(PBConvertSMTest, ConvertRequestLogToInstanceLogRequest)
     EXPECT_EQ(result.correlation_id(), "log-id-2");
     EXPECT_TRUE(result.has_filter());
     EXPECT_EQ(result.filter().item_id(), "item1");
+    EXPECT_EQ(result.filter().version(), "1.0.0");
     EXPECT_EQ(result.filter().subject_id(), "subject1");
     EXPECT_EQ(result.filter().instance(), 3);
 }
