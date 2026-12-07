@@ -5,15 +5,38 @@
  */
 
 #include <fstream>
+#include <string_view>
 
 #include <Poco/String.h>
-#include <Poco/StringTokenizer.h>
+
+#include <core/common/tools/semver.hpp>
 
 #include <common/utils/utils.hpp>
 
 #include "utils.hpp"
 
 namespace aos::sm::launcher::utils {
+
+namespace {
+
+/***********************************************************************************************************************
+ * Consts
+ **********************************************************************************************************************/
+
+constexpr auto cVersionKey    = "VERSION";
+constexpr auto cVersionQuotes = "\"'";
+
+/***********************************************************************************************************************
+ * Static
+ **********************************************************************************************************************/
+
+bool IsQuoted(const std::string& value)
+{
+    return value.size() > 1 && std::string_view(cVersionQuotes).find(value.front()) != std::string_view::npos
+        && value.back() == value.front();
+}
+
+} // namespace
 
 /***********************************************************************************************************************
  * Public
@@ -51,22 +74,29 @@ RetWithError<StaticString<cVersionLen>> GetCurrentVersion(const std::string& ver
         return {{}, Error(ErrorEnum::eNotFound, "version file not found")};
     }
 
-    std::string versionFileContent;
-    (void)std::getline(versionFile, versionFileContent);
+    std::string line;
+    (void)std::getline(versionFile, line);
 
-    const Poco::StringTokenizer tokenizer(versionFileContent, "=", Poco::StringTokenizer::TOK_TRIM);
+    const auto separator = line.find('=');
 
-    if (tokenizer.count() != 2 || tokenizer[0] != "VERSION") {
+    if (separator == std::string::npos || Poco::trim(line.substr(0, separator)) != cVersionKey) {
         return {{}, Error(ErrorEnum::eInvalidArgument, "invalid version file format")};
     }
 
-    std::string version = tokenizer[1];
-    (void)Poco::removeInPlace(version, '"');
+    auto version = Poco::trim(line.substr(separator + 1));
+
+    if (IsQuoted(version)) {
+        version = version.substr(1, version.size() - 2);
+    }
 
     StaticString<cVersionLen> versionStr;
 
     if (auto err = versionStr.Assign(version.c_str()); !err.IsNone()) {
         return {{}, AOS_ERROR_WRAP(err)};
+    }
+
+    if (auto err = semver::ValidateSemver(versionStr); !err.IsNone()) {
+        return {{}, Error(ErrorEnum::eInvalidArgument, "invalid semantic version")};
     }
 
     return versionStr;
