@@ -179,6 +179,11 @@ Error BootRuntime::StartInstance(const InstanceInfo& instance, InstanceStatus& s
     } else if (err = InstallPendingUpdate(); !err.IsNone()) {
         mPending->mError = AOS_ERROR_WRAP(err);
         mPending->mState = InstanceStateEnum::eFailed;
+
+        // The failure is stored: otherwise the next start activates the partially installed partition.
+        if (err = StoreData(cPendingInstance, *mPending); !err.IsNone()) {
+            LOG_ERR() << "Can't store failed update" << Log::Field(AOS_ERROR_WRAP(err));
+        }
     }
 
     ToInstanceStatus(*mPending, status);
