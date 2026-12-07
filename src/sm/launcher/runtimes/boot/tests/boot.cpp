@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -163,6 +164,25 @@ protected:
 
         std::filesystem::copy_file(partitionPath / "version.txt.gz", cUpdateImageArchivePath,
             std::filesystem::copy_options::overwrite_existing);
+    }
+
+    void ExpectVersionFileRead(const std::string& content)
+    {
+        EXPECT_CALL(*mMockBootController, GetCurrentBoot).WillOnce(Return(0u));
+        EXPECT_CALL(*mMockBootController, GetMainBoot).WillOnce(Return(0u));
+        EXPECT_CALL(*mMockBootController, SetBootOK).WillOnce(Return(ErrorEnum::eNone));
+        EXPECT_CALL(*mPartitionManager, GetPartInfo(cPartition1.string(), _))
+            .WillOnce(DoAll(SetArgReferee<1>(mBootAPartition), Return(ErrorEnum::eNone)));
+        EXPECT_CALL(*mPartitionManager, Mount(mBootAPartition, cBootPartitionMountDir.string(), _))
+            .WillOnce(Invoke([content](const PartInfo&, const std::string&, int) {
+                std::filesystem::create_directory(cBootPartitionMountDir);
+
+                std::ofstream file(cBootPartitionMountDir / "version.txt");
+                file << content << std::endl;
+
+                return ErrorEnum::eNone;
+            }));
+        EXPECT_CALL(*mPartitionManager, Unmount(cBootPartitionMountDir.string())).WillOnce(Return(ErrorEnum::eNone));
     }
 
     void InitConfig()
@@ -588,6 +608,72 @@ TEST_F(BootRuntimeTest, StartInstance)
 
     err = mBootRuntime.Stop();
     ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, VersionFileFormats)
+{
+    struct TestCase {
+        std::string mContent;
+        std::string mVersion;
+    };
+
+    const std::vector<TestCase> cTestCases = {
+        {R"(VERSION = "1.0.2")", "1.0.2"},
+        {"VERSION=1.0.2", "1.0.2"},
+        {"VERSION='1.0.2'", "1.0.2"},
+    };
+
+    for (const auto& testCase : cTestCases) {
+        std::filesystem::remove(cInstalledInstance);
+
+        ExpectVersionFileRead(testCase.mContent);
+
+        auto runtime        = std::make_unique<TestBootRuntime>(mPartitionManager, mMockBootController);
+        auto statusReceiver = std::make_unique<InstanceStatusReceiverStub>();
+
+        auto err = runtime->Init(
+            mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, *statusReceiver, mSystemdConn);
+        ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+        err = runtime->Start();
+        ASSERT_TRUE(err.IsNone()) << testCase.mContent << ": " << tests::utils::ErrorToStr(err);
+
+        std::vector<InstanceStatus> statuses;
+
+        err = statusReceiver->GetStatuses(statuses, std::chrono::seconds(1));
+        ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+        ASSERT_EQ(statuses.size(), 1u);
+        EXPECT_STREQ(statuses[0].mVersion.CStr(), testCase.mVersion.c_str()) << testCase.mContent;
+
+        err = runtime->Stop();
+        ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+    }
+}
+
+TEST_F(BootRuntimeTest, InvalidVersionFileFailsStart)
+{
+    const std::vector<std::string> cContents = {
+        R"(AOS_VERSION="1.0.2")",
+        R"(VERSION="1.0.2" BUILD="42")",
+        R"(VERSION="")",
+        R"(VERSION="v1.0.2")",
+    };
+
+    for (const auto& content : cContents) {
+        ExpectVersionFileRead(content);
+
+        auto runtime = std::make_unique<TestBootRuntime>(mPartitionManager, mMockBootController);
+
+        auto err = runtime->Init(
+            mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver, mSystemdConn);
+        ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+        err = runtime->Start();
+        EXPECT_TRUE(err.Is(ErrorEnum::eInvalidArgument)) << content << ": " << tests::utils::ErrorToStr(err);
+
+        EXPECT_FALSE(std::filesystem::exists(cInstalledInstance)) << content;
+    }
 }
 
 } // namespace aos::sm::launcher
