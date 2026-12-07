@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 
 #include <core/common/tools/logger.hpp>
@@ -171,12 +172,11 @@ Error BootRuntime::StartInstance(const InstanceInfo& instance, InstanceStatus& s
     mPending->mPartitionIndex              = GetNextPartitionIndex(mInstalled.mPartitionIndex.GetValue());
     mPending->mPreinstalled                = instance.mPreinstalled;
 
+    // The update is installed only if its pending state is stored: otherwise it isn't recognized after the reboot.
     if (auto err = StoreData(cPendingInstance, *mPending); !err.IsNone()) {
         mPending->mError = AOS_ERROR_WRAP(err);
         mPending->mState = InstanceStateEnum::eFailed;
-    }
-
-    if (auto err = InstallPendingUpdate(); !err.IsNone()) {
+    } else if (err = InstallPendingUpdate(); !err.IsNone()) {
         mPending->mError = AOS_ERROR_WRAP(err);
         mPending->mState = InstanceStateEnum::eFailed;
     }
@@ -418,8 +418,11 @@ Error BootRuntime::CompletePendingUpdate()
         }
     }
 
-    if (!std::filesystem::remove(GetPath(cPendingInstance))) {
-        err = AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "can't remove pending instance info"));
+    // If the installed state isn't stored, the pending state is kept: the update is completed again on next start.
+    if (err.IsNone()) {
+        if (auto removeErr = common::utils::RemoveFileDurable(GetPath(cPendingInstance)); !removeErr.IsNone()) {
+            err = AOS_ERROR_WRAP(removeErr);
+        }
     }
 
     if (auto syncErr = SyncPartition(*mInstalled.mPartitionIndex, *mPending->mPartitionIndex);
@@ -608,12 +611,9 @@ Error BootRuntime::StoreData(const std::string_view filename, const BootData& da
               << Log::Field("digest", data.mManifestDigest) << Log::Field("state", data.mState)
               << Log::Field("path", path.c_str());
 
-    std::ofstream file(path);
-    if (!file.is_open()) {
-        return AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "can't open file"));
-    }
-
     auto json = Poco::makeShared<Poco::JSON::Object>(Poco::JSON_PRESERVE_KEY_ORDER);
+
+    std::ostringstream content;
 
     try {
         (void)json->set("itemId", data.mItemID.CStr());
@@ -629,9 +629,13 @@ Error BootRuntime::StoreData(const std::string_view filename, const BootData& da
             (void)json->set("partitionIndex", data.mPartitionIndex.GetValue());
         }
 
-        json->stringify(file);
+        json->stringify(content);
     } catch (const std::exception& e) {
         return AOS_ERROR_WRAP(common::utils::ToAosError(e));
+    }
+
+    if (auto err = common::utils::WriteFileDurable(path, content.str()); !err.IsNone()) {
+        return AOS_ERROR_WRAP(err);
     }
 
     return ErrorEnum::eNone;
