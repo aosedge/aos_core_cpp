@@ -262,36 +262,41 @@ grpc::Status ProtectedMessageHandler::FinishProvisioning([[maybe_unused]] grpc::
     LOG_DBG() << "Process finish provisioning request: nodeID=" << nodeID.c_str();
 
     if (!ProcessOnThisNode(nodeID)) {
-        if (auto status = ForwardRequest([&]() {
-                auto handler = GetNodeController()->GetNodeStreamHandler(nodeID);
-                if (!handler) {
-                    return common::pbconvert::ConvertAosErrorToGrpcStatus(cStreamNotFoundError);
-                }
+        return ForwardRequest([&]() {
+            auto handler = GetNodeController()->GetNodeStreamHandler(nodeID);
+            if (!handler) {
+                return common::pbconvert::ConvertAosErrorToGrpcStatus(cStreamNotFoundError);
+            }
 
-                return handler->FinishProvisioning(request, response, cProvisioningTimeout);
-            });
-            !status.ok()) {
-            return status;
-        }
-    } else {
-        if (auto err = CheckProvisioningAllowed(); !err.IsNone()) {
-            LOG_ERR() << "Finish provisioning failed" << Log::Field(err);
-
-            common::pbconvert::SetErrorInfo(err, *response);
-
-            return grpc::Status::OK;
-        }
-
-        if (auto err = mProvisionManager->FinishProvisioning(request->password().c_str()); !err.IsNone()) {
-            LOG_ERR() << "Finish provisioning failed: error=" << err;
-
-            common::pbconvert::SetErrorInfo(err, *response);
-
-            return grpc::Status::OK;
-        }
+            return handler->FinishProvisioning(request, response, cProvisioningTimeout);
+        });
     }
 
-    if (auto err = SetNodeState(nodeID, NodeStateEnum::eAttached); !err.IsNone()) {
+    if (auto err = CheckProvisioningAllowed(); !err.IsNone()) {
+        LOG_ERR() << "Finish provisioning failed" << Log::Field(err);
+
+        common::pbconvert::SetErrorInfo(err, *response);
+
+        return grpc::Status::OK;
+    }
+
+    StaticString<cIDLen> systemID;
+
+    if (auto err = mProvisionManager->FinishProvisioning(request->password().c_str(), systemID); !err.IsNone()) {
+        LOG_ERR() << "Finish provisioning failed: error=" << err;
+
+        common::pbconvert::SetErrorInfo(err, *response);
+
+        return grpc::Status::OK;
+    }
+
+    // Unit membership is defined only by the system ID in the node certificates.
+    const NodeState state = systemID.IsEmpty() ? NodeStateEnum::eProvisioned : NodeStateEnum::eAttached;
+
+    LOG_INF() << "Provisioning finished" << Log::Field("nodeID", nodeID.c_str()) << Log::Field("state", state)
+              << Log::Field("systemID", systemID);
+
+    if (auto err = SetNodeState(nodeID, state); !err.IsNone()) {
         LOG_ERR() << "Set node state failed: error=" << err;
 
         common::pbconvert::SetErrorInfo(err, *response);

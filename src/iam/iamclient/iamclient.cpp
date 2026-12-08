@@ -203,14 +203,20 @@ Error IAMClient::ProcessFinishProvisioning(const iamanager::v7::FinishProvisioni
         return SendMessage(outgoingMsg);
     }
 
-    err = mProvisionManager->FinishProvisioning(request.password().c_str());
+    StaticString<cIDLen> systemID;
+
+    err = mProvisionManager->FinishProvisioning(request.password().c_str(), systemID);
     if (!err.IsNone()) {
         common::pbconvert::SetErrorInfo(err, response);
 
         return SendMessage(outgoingMsg);
     }
 
-    err = mCurrentNodeHandler->SetState(NodeStateEnum::eAttached);
+    const NodeState state = systemID.IsEmpty() ? NodeStateEnum::eProvisioned : NodeStateEnum::eAttached;
+
+    LOG_INF() << "Provisioning finished" << Log::Field("state", state) << Log::Field("systemID", systemID);
+
+    err = mCurrentNodeHandler->SetState(state);
 
     common::pbconvert::SetErrorInfo(err, response);
 

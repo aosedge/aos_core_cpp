@@ -416,7 +416,7 @@ TEST_F(ProtectedMessageHandlerTest, FinishProvisioningFailsInWrongState)
     }
 }
 
-TEST_F(ProtectedMessageHandlerTest, FinishProvisioningSucceeds)
+TEST_F(ProtectedMessageHandlerTest, FinishProvisioningSetsProvisionedStateWithoutSystemID)
 {
     auto clientStub = CreateClientStub<iamproto::IAMProvisioningService>();
     ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
@@ -429,6 +429,13 @@ TEST_F(ProtectedMessageHandlerTest, FinishProvisioningSucceeds)
 
     EXPECT_CALL(mProvisionManager, FinishProvisioning).WillOnce(Return(ErrorEnum::eNone));
 
+    EXPECT_CALL(mNodeManager, SetNodeState).WillOnce(Invoke([](const String& nodeID, NodeState state) {
+        EXPECT_EQ(nodeID, "node0");
+        EXPECT_EQ(state.GetValue(), NodeStateEnum::eProvisioned);
+
+        return ErrorEnum::eNone;
+    }));
+
     auto status = clientStub->FinishProvisioning(&context, request, &response);
 
     ASSERT_TRUE(status.ok()) << "FinishProvisioning failed: code = " << status.error_code()
@@ -436,6 +443,60 @@ TEST_F(ProtectedMessageHandlerTest, FinishProvisioningSucceeds)
 
     EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eNone));
     EXPECT_TRUE(response.error().message().empty());
+}
+
+TEST_F(ProtectedMessageHandlerTest, FinishProvisioningSetsAttachedStateWithSystemID)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMProvisioningService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    grpc::ClientContext                  context;
+    iamproto::FinishProvisioningRequest  request;
+    iamproto::FinishProvisioningResponse response;
+
+    request.set_node_id("node0");
+
+    EXPECT_CALL(mProvisionManager, FinishProvisioning)
+        .WillOnce(DoAll(SetArgReferee<1>(StaticString<cIDLen>("system-id")), Return(ErrorEnum::eNone)));
+
+    EXPECT_CALL(mNodeManager, SetNodeState).WillOnce(Invoke([](const String& nodeID, NodeState state) {
+        EXPECT_EQ(nodeID, "node0");
+        EXPECT_EQ(state.GetValue(), NodeStateEnum::eAttached);
+
+        return ErrorEnum::eNone;
+    }));
+
+    auto status = clientStub->FinishProvisioning(&context, request, &response);
+
+    ASSERT_TRUE(status.ok()) << "FinishProvisioning failed: code = " << status.error_code()
+                             << ", message = " << status.error_message();
+
+    EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eNone));
+    EXPECT_TRUE(response.error().message().empty());
+}
+
+TEST_F(ProtectedMessageHandlerTest, FinishProvisioningFailsOnInconsistentSystemID)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMProvisioningService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    grpc::ClientContext                  context;
+    iamproto::FinishProvisioningRequest  request;
+    iamproto::FinishProvisioningResponse response;
+
+    request.set_node_id("node0");
+
+    EXPECT_CALL(mProvisionManager, FinishProvisioning).WillOnce(Return(ErrorEnum::eInvalidArgument));
+    EXPECT_CALL(mCurrentNodeHandler, SetState).Times(0);
+    EXPECT_CALL(mNodeManager, SetNodeState).Times(0);
+
+    auto status = clientStub->FinishProvisioning(&context, request, &response);
+
+    ASSERT_TRUE(status.ok()) << "FinishProvisioning failed: code = " << status.error_code()
+                             << ", message = " << status.error_message();
+
+    EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eInvalidArgument));
+    EXPECT_FALSE(response.error().message().empty());
 }
 
 TEST_F(ProtectedMessageHandlerTest, FinishProvisioningFails)
@@ -844,9 +905,9 @@ TEST_F(SecondaryNodeProvisioningModeTest, ProvisioningSequenceSucceeds)
         request.set_node_id("node0");
 
         EXPECT_CALL(mProvisionManager, FinishProvisioning).WillOnce(Return(ErrorEnum::eNone));
-        EXPECT_CALL(mCurrentNodeHandler, SetState(NodeState(NodeStateEnum::eAttached)))
+        EXPECT_CALL(mCurrentNodeHandler, SetState(NodeState(NodeStateEnum::eProvisioned)))
             .WillOnce(Return(ErrorEnum::eNone));
-        EXPECT_CALL(mNodeManager, SetNodeState(String("node0"), NodeState(NodeStateEnum::eAttached)))
+        EXPECT_CALL(mNodeManager, SetNodeState(String("node0"), NodeState(NodeStateEnum::eProvisioned)))
             .WillOnce(Return(ErrorEnum::eNone));
 
         auto status = provisioningStub->FinishProvisioning(&context, request, &response);
