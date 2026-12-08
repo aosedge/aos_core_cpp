@@ -37,12 +37,14 @@ const Error cStreamNotFoundError = {ErrorEnum::eNotFound, "stream not found"}; /
 Error ProtectedMessageHandler::Init(NodeController& nodeController, iamclient::IdentProviderItf& identProvider,
     iam::permhandler::PermHandlerItf& permHandler, iam::currentnode::CurrentNodeHandlerItf& currentNodeHandler,
     iam::nodemanager::NodeManagerItf& nodeManager, iamclient::CertProviderItf& certProvider,
-    iam::provisionmanager::ProvisionManagerItf& provisionManager, crypto::CertLoaderItf& certLoader)
+    iam::provisionmanager::ProvisionManagerItf& provisionManager, crypto::CertLoaderItf& certLoader,
+    bool provisioningMode)
 {
     LOG_DBG() << "Init message handler: handler=protected";
 
     mProvisionManager = &provisionManager;
     mCertLoader       = &certLoader;
+    mProvisioningMode = provisioningMode;
 
     return PublicMessageHandler::Init(
         nodeController, identProvider, permHandler, currentNodeHandler, nodeManager, certProvider);
@@ -63,6 +65,15 @@ void ProtectedMessageHandler::RegisterServices(grpc::ServerBuilder& builder)
         (void)builder.RegisterService(static_cast<iamproto::IAMCertificateService::Service*>(this));
         (void)builder.RegisterService(static_cast<iamproto::IAMProvisioningService::Service*>(this));
         (void)builder.RegisterService(static_cast<iamproto::IAMNodesService::Service*>(this));
+
+        return;
+    }
+
+    if (mProvisioningMode) {
+        LOG_DBG() << "Register provisioning services on secondary node";
+
+        (void)builder.RegisterService(static_cast<iamproto::IAMCertificateService::Service*>(this));
+        (void)builder.RegisterService(static_cast<iamproto::IAMProvisioningService::Service*>(this));
     }
 }
 
@@ -102,7 +113,7 @@ grpc::Status ProtectedMessageHandler::PauseNode([[maybe_unused]] grpc::ServerCon
     LOG_DBG() << "Process pause node: nodeID=" << nodeID.c_str();
 
     if (!ProcessOnThisNode(nodeID)) {
-        if (auto status = RequestWithRetry([&]() {
+        if (auto status = ForwardRequest([&]() {
                 auto handler = GetNodeController()->GetNodeStreamHandler(nodeID);
                 if (!handler) {
                     return common::pbconvert::ConvertAosErrorToGrpcStatus(cStreamNotFoundError);
@@ -132,7 +143,7 @@ grpc::Status ProtectedMessageHandler::ResumeNode([[maybe_unused]] grpc::ServerCo
     LOG_DBG() << "Process resume node: nodeID=" << nodeID.c_str();
 
     if (!ProcessOnThisNode(nodeID)) {
-        if (auto status = RequestWithRetry([&]() {
+        if (auto status = ForwardRequest([&]() {
                 auto handler = GetNodeController()->GetNodeStreamHandler(nodeID);
                 if (!handler) {
                     return common::pbconvert::ConvertAosErrorToGrpcStatus(cStreamNotFoundError);
@@ -166,7 +177,7 @@ grpc::Status ProtectedMessageHandler::GetCertKeyStorageIDs([[maybe_unused]] grpc
     LOG_DBG() << "Process get cert key storage IDs: nodeID=" << nodeID.c_str();
 
     if (!ProcessOnThisNode(nodeID)) {
-        return RequestWithRetry([&]() {
+        return ForwardRequest([&]() {
             auto handler = GetNodeController()->GetNodeStreamHandler(nodeID);
             if (!handler) {
                 return common::pbconvert::ConvertAosErrorToGrpcStatus(cStreamNotFoundError);
@@ -201,7 +212,7 @@ grpc::Status ProtectedMessageHandler::StartProvisioning([[maybe_unused]] grpc::S
     LOG_DBG() << "Process start provisioning request: nodeID=" << nodeID.c_str();
 
     if (!ProcessOnThisNode(nodeID)) {
-        return RequestWithRetry([&]() {
+        return ForwardRequest([&]() {
             auto handler = GetNodeController()->GetNodeStreamHandler(nodeID);
             if (!handler) {
                 return common::pbconvert::ConvertAosErrorToGrpcStatus(cStreamNotFoundError);
@@ -228,7 +239,7 @@ grpc::Status ProtectedMessageHandler::FinishProvisioning([[maybe_unused]] grpc::
     LOG_DBG() << "Process finish provisioning request: nodeID=" << nodeID.c_str();
 
     if (!ProcessOnThisNode(nodeID)) {
-        if (auto status = RequestWithRetry([&]() {
+        if (auto status = ForwardRequest([&]() {
                 auto handler = GetNodeController()->GetNodeStreamHandler(nodeID);
                 if (!handler) {
                     return common::pbconvert::ConvertAosErrorToGrpcStatus(cStreamNotFoundError);
@@ -266,7 +277,7 @@ grpc::Status ProtectedMessageHandler::Deprovision([[maybe_unused]] grpc::ServerC
     LOG_DBG() << "Process deprovision request: nodeID=" << nodeID.c_str();
 
     if (!ProcessOnThisNode(nodeID)) {
-        if (auto status = RequestWithRetry([&]() {
+        if (auto status = ForwardRequest([&]() {
                 auto handler = GetNodeController()->GetNodeStreamHandler(nodeID);
                 if (!handler) {
                     return common::pbconvert::ConvertAosErrorToGrpcStatus(cStreamNotFoundError);
@@ -311,7 +322,7 @@ grpc::Status ProtectedMessageHandler::UpdateRootCerts([[maybe_unused]] grpc::Ser
     response->set_node_id(nodeID);
 
     if (!ProcessOnThisNode(nodeID)) {
-        return RequestWithRetry([&]() {
+        return ForwardRequest([&]() {
             auto handler = GetNodeController()->GetNodeStreamHandler(nodeID);
             if (!handler) {
                 return common::pbconvert::ConvertAosErrorToGrpcStatus(cStreamNotFoundError);
@@ -355,7 +366,7 @@ grpc::Status ProtectedMessageHandler::GetRootCertsFingerprints([[maybe_unused]] 
     response->set_node_id(nodeID);
 
     if (!ProcessOnThisNode(nodeID)) {
-        return RequestWithRetry([&]() {
+        return ForwardRequest([&]() {
             auto handler = GetNodeController()->GetNodeStreamHandler(nodeID);
             if (!handler) {
                 return common::pbconvert::ConvertAosErrorToGrpcStatus(cStreamNotFoundError);
@@ -399,7 +410,7 @@ grpc::Status ProtectedMessageHandler::CreateKey([[maybe_unused]] grpc::ServerCon
               << Log::Field("storageID", storageID) << Log::Field("subject", subject.c_str());
 
     if (!ProcessOnThisNode(nodeID)) {
-        return RequestWithRetry([&]() {
+        return ForwardRequest([&]() {
             auto handler = GetNodeController()->GetNodeStreamHandler(nodeID);
             if (!handler) {
                 return common::pbconvert::ConvertAosErrorToGrpcStatus(cStreamNotFoundError);
@@ -443,7 +454,7 @@ grpc::Status ProtectedMessageHandler::ApplyCert([[maybe_unused]] grpc::ServerCon
     response->mutable_cert_info()->set_storage_id(storageID.CStr());
 
     if (!ProcessOnThisNode(nodeID)) {
-        return RequestWithRetry([&]() {
+        return ForwardRequest([&]() {
             auto handler = GetNodeController()->GetNodeStreamHandler(nodeID);
             if (!handler) {
                 return common::pbconvert::ConvertAosErrorToGrpcStatus(cStreamNotFoundError);

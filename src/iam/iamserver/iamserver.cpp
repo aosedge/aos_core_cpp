@@ -82,7 +82,11 @@ Error IAMServer::Init(const config::IAMServerConfig& config, certhandler::CertHa
 
         LOG_INF() << "System info" << Log::Field("systemID", sysInfo.mSystemID)
                   << Log::Field("model", sysInfo.mUnitModel) << Log::Field("version", sysInfo.mVersion);
+    }
 
+    // Own node info is required in the node manager to store the node state. Secondary node needs it only to be
+    // provisioned directly.
+    if (nodeInfo->IsMainNode() || mProvisioningMode) {
         nodeInfo->mIsConnected = true;
 
         if (err = nodeManager.SetNodeInfo(*nodeInfo); !err.IsNone()) {
@@ -97,7 +101,7 @@ Error IAMServer::Init(const config::IAMServerConfig& config, certhandler::CertHa
     }
 
     if (err = mProtectedMessageHandler.Init(mNodeController, identProvider, permHandler, currentNodeHandler,
-            nodeManager, certProvider, provisionManager, certLoader);
+            nodeManager, certProvider, provisionManager, certLoader, mProvisioningMode);
         !err.IsNone()) {
         return AOS_ERROR_WRAP(err);
     }

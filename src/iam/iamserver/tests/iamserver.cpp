@@ -427,7 +427,7 @@ TEST_F(IAMServerTest, PublicNodesServiceIsNotImplementedOnSecondaryNode)
     ASSERT_TRUE(mServer.Stop().IsNone());
 }
 
-TEST_F(IAMServerTest, CertificateServiceIsNotImplementedOnSecondaryNode)
+TEST_F(IAMServerTest, CertificateServiceIsImplementedOnSecondaryNodeInProvisioningMode)
 {
     EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo).WillRepeatedly(Invoke([&](NodeInfo& nodeInfo) {
         nodeInfo.mNodeID   = "node0";
@@ -450,16 +450,17 @@ TEST_F(IAMServerTest, CertificateServiceIsNotImplementedOnSecondaryNode)
     iamproto::CreateKeyRequest  request;
     iamproto::CreateKeyResponse response;
 
+    EXPECT_CALL(mProvisionManager, CreateKey).WillOnce(Return(ErrorEnum::eNone));
+
     auto status = stub->CreateKey(&context, request, &response);
 
-    EXPECT_EQ(status.error_code(), grpc::StatusCode::UNIMPLEMENTED)
-        << "IAMCertificateService must be unimplemented: code = " << status.error_code()
-        << ", message = " << status.error_message();
+    EXPECT_TRUE(status.ok()) << "IAMCertificateService must be implemented: code = " << status.error_code()
+                             << ", message = " << status.error_message();
 
     ASSERT_TRUE(mServer.Stop().IsNone());
 }
 
-TEST_F(IAMServerTest, ProvisioningServiceIsNotImplementedOnSecondaryNode)
+TEST_F(IAMServerTest, ProvisioningServiceIsImplementedOnSecondaryNodeInProvisioningMode)
 {
     EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo).WillRepeatedly(Invoke([&](NodeInfo& nodeInfo) {
         nodeInfo.mNodeID   = "node0";
@@ -483,11 +484,13 @@ TEST_F(IAMServerTest, ProvisioningServiceIsNotImplementedOnSecondaryNode)
     iamproto::GetCertKeyStorageIDsRequest request;
     iamproto::CertKeyStorageIDs           response;
 
+    EXPECT_CALL(mProvisionManager, GetCertKeyStorageIDs)
+        .WillOnce(Return(RetWithError<provisionmanager::StorageIDs>({}, ErrorEnum::eNone)));
+
     auto status = stub->GetCertKeyStorageIDs(&context, request, &response);
 
-    EXPECT_EQ(status.error_code(), grpc::StatusCode::UNIMPLEMENTED)
-        << "IAMProvisioningService must be unimplemented: code = " << status.error_code()
-        << ", message = " << status.error_message();
+    EXPECT_TRUE(status.ok()) << "IAMProvisioningService must be implemented: code = " << status.error_code()
+                             << ", message = " << status.error_message();
 
     ASSERT_TRUE(mServer.Stop().IsNone());
 }
@@ -522,6 +525,41 @@ TEST_F(IAMServerTest, NodesServiceIsNotImplementedOnSecondaryNode)
         << ", message = " << status.error_message();
 
     ASSERT_TRUE(mServer.Stop().IsNone());
+}
+
+TEST_F(IAMServerTest, SecondaryNodeInfoIsStoredInProvisioningMode)
+{
+    EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo).WillRepeatedly(Invoke([&](NodeInfo& nodeInfo) {
+        nodeInfo.mNodeID   = "node1";
+        nodeInfo.mNodeType = GetNodeInfo().mNodeType;
+
+        return ErrorEnum::eNone;
+    }));
+
+    EXPECT_CALL(mIdentProvider, GetSystemInfo).Times(0);
+    EXPECT_CALL(mNodeManager, SetNodeInfo).WillOnce(Return(ErrorEnum::eNone));
+
+    auto err = mServer.Init(mServerConfig, mCertHandler, mIdentProvider, mPermHandler, mCertLoader, mCryptoProvider,
+        mCurrentNodeHandler, mNodeManager, mCertProvider, mProvisionManager, mDatabase, cProvisioningModeOn);
+
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+}
+
+TEST_F(IAMServerTest, SecondaryNodeInfoIsNotStoredInNormalMode)
+{
+    EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo).WillRepeatedly(Invoke([&](NodeInfo& nodeInfo) {
+        nodeInfo.mNodeID   = "node1";
+        nodeInfo.mNodeType = GetNodeInfo().mNodeType;
+
+        return ErrorEnum::eNone;
+    }));
+
+    EXPECT_CALL(mNodeManager, SetNodeInfo).Times(0);
+
+    auto err = mServer.Init(mServerConfig, mCertHandler, mIdentProvider, mPermHandler, mCertLoader, mCryptoProvider,
+        mCurrentNodeHandler, mNodeManager, mCertProvider, mProvisionManager, mDatabase, cProvisioningModeOff);
+
+    ASSERT_TRUE(err.IsNone()) << err.Message();
 }
 
 } // namespace aos::iam::iamserver
