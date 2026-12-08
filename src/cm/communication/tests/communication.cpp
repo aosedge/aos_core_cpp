@@ -1556,4 +1556,56 @@ TEST_F(CMCommunicationTest, StopDoesNotWaitForReconnectDelay)
     ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
 }
 
+TEST_F(CMCommunicationTest, NoCloudConnectionWithoutSystemID)
+{
+    mSystemID.Clear();
+
+    EXPECT_CALL(mCurrentNodeInfoProviderMock, GetCurrentNodeInfo).WillRepeatedly(Invoke([this](NodeInfo& info) {
+        info.mNodeID = mNodeID;
+
+        return ErrorEnum::eNone;
+    }));
+
+    auto err = mCommunication.Init(mConfig, mCurrentNodeInfoProviderMock, mIdentProviderMock, mCertProviderStub,
+        mCertLoader, mCryptoProvider, mCryptoHelper, mUUIDProvider, mUpdateManagerMock, mStateHandlerMock,
+        mLogProviderMock, mEnvVarHandlerMock, mCertHandlerMock, mProvisioningMock, mRootCertsMock);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = mCommunication.SubscribeListener(mConnectionSubscriberStub);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = mCommunication.Start();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    // Messages are dropped without error.
+    mUUIDProvider.SetUUID("fb6e8461-2601-4f9a-8957-7ab4e52f304c");
+
+    auto unitStatus = std::make_unique<UnitStatus>();
+
+    err = mCommunication.SendUnitStatus(*unitStatus);
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    // No connection attempts.
+    EXPECT_FALSE(mDiscoveryReceivedMessages.Pop(std::chrono::seconds(2)).has_value())
+        << "Discovery request is not expected without system ID";
+    EXPECT_FALSE(mCloudReceivedMessages.Pop(std::chrono::milliseconds(100)).has_value());
+    EXPECT_TRUE(
+        mConnectionSubscriberStub.WaitEvent(cConnectedEvent, std::chrono::milliseconds(100)).Is(ErrorEnum::eTimeout));
+
+    err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    // Can be started again with a system ID.
+    mSystemID = "test_system_id";
+
+    err = mCommunication.Start();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = mConnectionSubscriberStub.WaitEvent(cConnectedEvent);
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
 } // namespace aos::cm::communication

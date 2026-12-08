@@ -241,6 +241,12 @@ Error Communication::Start()
         mMainNodeID = nodeInfo->mNodeID;
         mIsRunning  = true;
 
+        mCloudConnectionEnabled = !mSystemInfo.mSystemID.IsEmpty();
+
+        if (!mCloudConnectionEnabled) {
+            LOG_INF() << "Node is not attached to a unit, cloud connection is disabled";
+        }
+
         mCancelContext.Reset();
 
         if (!mConfig->mCloudMessageLog.empty()) {
@@ -253,7 +259,10 @@ Error Communication::Start()
             }
         }
 
-        (void)mThreadPool.emplace_back(&Communication::HandleConnection, this);
+        if (mCloudConnectionEnabled) {
+            (void)mThreadPool.emplace_back(&Communication::HandleConnection, this);
+        }
+
         (void)mThreadPool.emplace_back(&Communication::HandleSendQueue, this);
         (void)mThreadPool.emplace_back(&Communication::HandleUnacknowledgedMessages, this);
 
@@ -1147,6 +1156,12 @@ Error Communication::EnqueueMessage(const Message& msg, const OnResponseReceived
 
     LOG_DBG() << "Enqueue message" << Log::Field("txn", msg.Txn().c_str())
               << Log::Field("correlationId", msg.CorrelationID().c_str());
+
+    if (!mCloudConnectionEnabled) {
+        LOG_DBG() << "Cloud connection is disabled, message dropped" << Log::Field("txn", msg.Txn().c_str());
+
+        return ErrorEnum::eNone;
+    }
 
     if (onResponseReceived) {
         (void)mResponseHandlers.try_emplace(msg.CorrelationID(), onResponseReceived);
