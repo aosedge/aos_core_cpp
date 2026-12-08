@@ -15,6 +15,7 @@
 #include <common/utils/exec.hpp>
 #include <common/utils/filesystem.hpp>
 
+#include <sm/launcher/runtimes/utils/kernelbootidprovider.hpp>
 #include <sm/launcher/runtimes/utils/utils.hpp>
 
 #include "boot.hpp"
@@ -45,6 +46,7 @@ Error BootRuntime::Init(const RuntimeConfig& config, iamclient::CurrentNodeInfoP
 
     mPartitionManager = CreatePartitionManager();
     mBootController   = CreateBootController();
+    mBootIDProvider   = CreateBootIDProvider();
 
     if (auto err = CreateRuntimeInfo(); !err.IsNone()) {
         return err;
@@ -171,6 +173,7 @@ Error BootRuntime::StartInstance(const InstanceInfo& instance, InstanceStatus& s
     mPending->mState                       = InstanceStateEnum::eActivating;
     mPending->mPartitionIndex              = GetNextPartitionIndex(mInstalled.mPartitionIndex.GetValue());
     mPending->mPreinstalled                = instance.mPreinstalled;
+    mPending->mBootID                      = mBootID;
 
     // The update is installed only if its pending state is stored: otherwise it isn't recognized after the reboot.
     if (auto err = StoreData(cPendingInstance, *mPending); !err.IsNone()) {
@@ -237,6 +240,11 @@ std::shared_ptr<BootControllerItf> BootRuntime::CreateBootController() const
     return std::make_shared<EFIBootController>();
 }
 
+std::shared_ptr<utils::BootIDProviderItf> BootRuntime::CreateBootIDProvider() const
+{
+    return std::make_shared<utils::KernelBootIDProvider>();
+}
+
 Error BootRuntime::InitBootPartitions()
 {
     if (auto err = mBootController->GetPartitionDevices(mPartitionDevices); !err.IsNone()) {
@@ -264,6 +272,11 @@ Error BootRuntime::InitBootData()
     }
 
     Tie(mMainPartition, err) = mBootController->GetMainBoot();
+    if (!err.IsNone()) {
+        return AOS_ERROR_WRAP(err);
+    }
+
+    Tie(mBootID, err) = mBootIDProvider->GetBootID();
     if (!err.IsNone()) {
         return AOS_ERROR_WRAP(err);
     }
@@ -356,6 +369,14 @@ Error BootRuntime::HandleUpdate(Array<InstanceStatus>& statuses)
     }
 
     if (mPending->mState == InstanceStateEnum::eFailed) {
+        return HandleUpdateFailed(statuses.Back());
+    }
+
+    // In a later boot from another partition, the update partition wasn't activated or didn't boot: the update failed.
+    if (mCurrentPartition != *mPending->mPartitionIndex && !mPending->mBootID.empty() && mPending->mBootID != mBootID) {
+        mPending->mError = AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "update partition wasn't booted"));
+        mPending->mState = InstanceStateEnum::eFailed;
+
         return HandleUpdateFailed(statuses.Back());
     }
 
@@ -634,6 +655,10 @@ Error BootRuntime::StoreData(const std::string_view filename, const BootData& da
             (void)json->set("partitionIndex", data.mPartitionIndex.GetValue());
         }
 
+        if (!data.mBootID.empty()) {
+            (void)json->set("bootId", data.mBootID);
+        }
+
         json->stringify(content);
     } catch (const std::exception& e) {
         return AOS_ERROR_WRAP(common::utils::ToAosError(e));
@@ -682,6 +707,10 @@ Error BootRuntime::LoadData(const std::string_view filename, BootData& data) con
 
         if (object.Has("partitionIndex")) {
             data.mPartitionIndex.SetValue(object.GetValue<size_t>("partitionIndex"));
+        }
+
+        if (object.Has("bootId")) {
+            data.mBootID = object.GetValue<std::string>("bootId");
         }
 
         data.mPreinstalled = object.GetValue<bool>("preinstalled");

@@ -18,6 +18,7 @@
 #include <core/sm/launcher/itf/runtime.hpp>
 
 #include <sm/launcher/runtimes/config.hpp>
+#include <sm/launcher/runtimes/utils/itf/bootidprovider.hpp>
 #include <sm/launcher/runtimes/utils/systemdrebooter.hpp>
 #include <sm/launcher/runtimes/utils/systemdupdatechecker.hpp>
 
@@ -136,10 +137,12 @@ private:
         Error                         mError;
         Optional<size_t>              mPartitionIndex;
         bool                          mPreinstalled {};
+        std::string                   mBootID;
     };
 
-    virtual std::shared_ptr<PartitionManagerItf> CreatePartitionManager() const;
-    virtual std::shared_ptr<BootControllerItf>   CreateBootController() const;
+    virtual std::shared_ptr<PartitionManagerItf>      CreatePartitionManager() const;
+    virtual std::shared_ptr<BootControllerItf>        CreateBootController() const;
+    virtual std::shared_ptr<utils::BootIDProviderItf> CreateBootIDProvider() const;
 
     Error                     InitBootPartitions();
     Error                     InitBootData();
@@ -166,6 +169,7 @@ private:
     mutable std::mutex                         mMutex;
     std::shared_ptr<PartitionManagerItf>       mPartitionManager;
     std::shared_ptr<BootControllerItf>         mBootController;
+    std::shared_ptr<utils::BootIDProviderItf>  mBootIDProvider;
     iamclient::CurrentNodeInfoProviderItf*     mCurrentNodeInfoProvider {};
     common::imagemanager::ItemInfoProviderItf* mItemInfoProvider {};
     oci::OCISpecItf*                           mOCISpec {};
@@ -178,6 +182,7 @@ private:
     RuntimeInfo                                mRuntimeInfo;
     size_t                                     mMainPartition {};
     size_t                                     mCurrentPartition {};
+    std::string                                mBootID;
     BootData                                   mInstalled;
     Optional<BootData>                         mPending;
     std::vector<std::string>                   mPartitionDevices;
