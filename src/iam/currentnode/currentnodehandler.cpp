@@ -5,9 +5,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <filesystem>
-#include <fstream>
-
 #include <core/common/tools/logger.hpp>
 
 #include <common/utils/exception.hpp>
@@ -21,7 +18,8 @@ namespace aos::iam::currentnode {
  * Public
  **********************************************************************************************************************/
 
-Error CurrentNodeHandler::Init(const iam::config::NodeInfoConfig& config, NodeIDProviderItf& nodeIDProvider)
+Error CurrentNodeHandler::Init(const iam::config::NodeInfoConfig& config, NodeIDProviderItf& nodeIDProvider,
+    certhandler::HSMDataStorageItf& hsmDataStorage, const std::string& stateStorageID)
 {
     LOG_DBG() << "Init current node handler";
 
@@ -33,12 +31,15 @@ Error CurrentNodeHandler::Init(const iam::config::NodeInfoConfig& config, NodeID
         return AOS_ERROR_WRAP(err);
     }
 
-    mProvisioningStatusPath = config.mProvisioningStatePath;
-    mNodeInfo.mNodeType     = config.mNodeType.c_str();
-    mNodeInfo.mTitle        = config.mNodeName.c_str();
-    mNodeInfo.mMaxDMIPS     = config.mMaxDMIPS;
+    mNodeInfo.mNodeType = config.mNodeType.c_str();
+    mNodeInfo.mTitle    = config.mNodeName.c_str();
+    mNodeInfo.mMaxDMIPS = config.mMaxDMIPS;
 
     Error err;
+
+    if (err = mNodeStateStorage.Init(hsmDataStorage, stateStorageID, config.mUnprovisionedMarkerPath); !err.IsNone()) {
+        return AOS_ERROR_WRAP(err);
+    }
 
     // cppcheck-suppress unusedScopedObject
     Tie(mNodeInfo.mTotalRAM, err) = utils::GetMemTotal(config.mMemInfoPath);
@@ -58,12 +59,19 @@ Error CurrentNodeHandler::Init(const iam::config::NodeInfoConfig& config, NodeID
         return AOS_ERROR_WRAP(err);
     }
 
-    if (err = ReadNodeState(); !err.IsNone()) {
-        LOG_ERR() << "Failed to read node state" << Log::Field(err);
+    mNodeInfo.mError = ErrorEnum::eNone;
+
+    // eError is a runtime state: it is not stored and doesn't change the stored state.
+    // cppcheck-suppress unusedScopedObject
+    Tie(mNodeInfo.mState, err) = mNodeStateStorage.Load();
+    if (!err.IsNone()) {
+        LOG_ERR() << "Failed to load node state" << Log::Field(err);
 
         mNodeInfo.mState = NodeStateEnum::eError;
         mNodeInfo.mError = err;
     }
+
+    LOG_INF() << "Node state" << Log::Field("state", mNodeInfo.mState);
 
     return ErrorEnum::eNone;
 }
@@ -118,11 +126,14 @@ Error CurrentNodeHandler::SetState(NodeState state) // NOSONAR cpp:S1238 - inter
         return ErrorEnum::eNone;
     }
 
-    if (auto err = UpdateProvisionFile(state); !err.IsNone()) {
+    if (auto err = mNodeStateStorage.Store(state); !err.IsNone()) {
+        LOG_ERR() << "Failed to store node state" << Log::Field("state", state) << Log::Field(err);
+
         return err;
     }
 
     mNodeInfo.mState = state;
+    mNodeInfo.mError = ErrorEnum::eNone;
 
     NotifyNodeInfoChanged();
 
@@ -152,49 +163,6 @@ Error CurrentNodeHandler::SetConnected(bool isConnected)
 /***********************************************************************************************************************
  * Private
  **********************************************************************************************************************/
-
-Error CurrentNodeHandler::ReadNodeState()
-{
-    std::ifstream file;
-
-    if (file.open(mProvisioningStatusPath); !file.is_open()) {
-        mNodeInfo.mState = NodeStateEnum::eUnprovisioned;
-
-        return ErrorEnum::eNone;
-    }
-
-    std::string line;
-
-    (void)std::getline(file, line);
-
-    if (auto err = mNodeInfo.mState.FromString(line.c_str()); !err.IsNone()) {
-        return AOS_ERROR_WRAP(err);
-    }
-
-    return ErrorEnum::eNone;
-}
-
-Error CurrentNodeHandler::UpdateProvisionFile(const NodeState& state) const
-{
-    if (state == NodeStateEnum::eUnprovisioned) {
-        (void)std::filesystem::remove(mProvisioningStatusPath);
-
-        return ErrorEnum::eNone;
-    }
-
-    std::ofstream file;
-
-    if (file.open(mProvisioningStatusPath, std::ios_base::out | std::ios_base::trunc); !file.is_open()) {
-        LOG_ERR() << "Provision status file open failed" << Log::Field("path", mProvisioningStatusPath.c_str());
-
-        return ErrorEnum::eNotFound;
-    }
-
-    file << state.ToString().CStr();
-    file.close();
-
-    return ErrorEnum::eNone;
-}
 
 Error CurrentNodeHandler::InitCPUInfo(const iam::config::NodeInfoConfig& config)
 {

@@ -98,7 +98,7 @@ struct PartitionInfoConfig {
 struct NodeInfoConfig {
     std::string                                  mCPUInfoPath;
     std::string                                  mMemInfoPath;
-    std::string                                  mProvisioningStatePath;
+    std::string                                  mUnprovisionedMarkerPath;
     std::string                                  mNodeName;
     std::string                                  mNodeType;
     uint64_t                                     mMaxDMIPS;

@@ -126,9 +126,6 @@ void AosCore::Init(const std::string& configFile, bool provisioning)
     err = mNodeIDProvider.Init(*mHWInfoProvider, mCryptoProvider);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize node ID provider");
 
-    err = mCurrentNodeHandler.Init(config.mValue.mNodeInfo, mNodeIDProvider);
-    AOS_ERROR_CHECK_AND_THROW(err, "can't initialize current node handler");
-
     err = mPKCS11Manager.Init(mAllocator);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize PKCS11 manager");
 
@@ -140,6 +137,12 @@ void AosCore::Init(const std::string& configFile, bool provisioning)
 
     err = InitCertModules(config.mValue);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize cert modules");
+
+    // The node state is stored in the HSM token of the IAM certificate storage, so the current node handler is
+    // initialized after the cert modules.
+    err = mCurrentNodeHandler.Init(
+        config.mValue.mNodeInfo, mNodeIDProvider, mCertHandler, config.mValue.mIAMServer.mCertStorage);
+    AOS_ERROR_CHECK_AND_THROW(err, "can't initialize current node handler");
 
     err = InitIdentHandler(config.mValue.mIdentifier);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize ident handler");
