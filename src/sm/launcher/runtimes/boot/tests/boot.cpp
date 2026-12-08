@@ -34,6 +34,7 @@
 #include <sm/tests/mocks/systemdconnmock.hpp>
 
 #include <sm/launcher/runtimes/boot/boot.hpp>
+#include <sm/launcher/runtimes/utils/kernelbootidprovider.hpp>
 
 #include "partitionmanagermock.hpp"
 
@@ -58,6 +59,7 @@ const auto     cPartition1             = cTestDisk / "1";
 const auto     cPartition2             = cTestDisk / "2";
 const auto     cUpdateImage            = cBootRuntimeWorkingDir / "images" / "boot.img";
 const auto     cUpdateImageArchivePath = cTestDir / "boot.img.gz";
+const auto     cBootIDFile             = cTestDir / "boot_id";
 constexpr auto cRuntimeID              = "ddb944db-faba-39d9-9982-8be46f10293b";
 
 /***********************************************************************************************************************
@@ -84,8 +86,12 @@ public:
     }
 
 private:
-    std::shared_ptr<PartitionManagerItf> CreatePartitionManager() const override { return mPartitionManager; }
-    std::shared_ptr<BootControllerItf>   CreateBootController() const override { return mMockBootController; }
+    std::shared_ptr<PartitionManagerItf>      CreatePartitionManager() const override { return mPartitionManager; }
+    std::shared_ptr<BootControllerItf>        CreateBootController() const override { return mMockBootController; }
+    std::shared_ptr<utils::BootIDProviderItf> CreateBootIDProvider() const override
+    {
+        return std::make_shared<utils::KernelBootIDProvider>(cBootIDFile.string());
+    }
 
     std::shared_ptr<PartitionManagerMock> mPartitionManager;
     std::shared_ptr<MockBootController>   mMockBootController;
@@ -122,6 +128,7 @@ protected:
         std::filesystem::create_directories(cTestDisk);
 
         WriteVersionFiles();
+        ASSERT_TRUE(common::utils::WriteFile(cBootIDFile, "boot-1\n").IsNone());
         InitConfig();
         InitNodeInfo();
 
@@ -611,6 +618,11 @@ TEST_F(BootRuntimeTest, StartInstance)
 
     EXPECT_EQ(status->mState, InstanceStateEnum::eActivating);
     EXPECT_TRUE(static_cast<const InstanceIdent&>(*instance) == static_cast<const InstanceIdent&>(*status));
+    auto pendingState = common::utils::ReadJsonFromFile(cPendingInstance.string());
+    ASSERT_TRUE(pendingState.mError.IsNone()) << tests::utils::ErrorToStr(pendingState.mError);
+
+    EXPECT_EQ(
+        common::utils::CaseInsensitiveObjectWrapper(pendingState.mValue).GetValue<std::string>("bootId"), "boot-1");
 
     std::vector<StaticString<cIDLen>> runtimesToReboot;
 
@@ -911,6 +923,102 @@ TEST_F(BootRuntimeTest, FailedInstallIsRestoredOnNextStart)
 
     err = runtime->Stop();
     ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, PendingUpdateInLaterBoot)
+{
+    struct TestCase {
+        std::string mPendingBootID;
+        std::string mBootID;
+        bool        mFailed;
+    };
+
+    const std::vector<TestCase> cTestCases = {
+        // The update partition didn't boot: the firmware fell back.
+        {"boot-1", "boot-2", true},
+        // SM restarted before the reboot.
+        {"boot-1", "boot-1", false},
+        // Stored without a boot ID.
+        {"", "boot-2", false},
+    };
+
+    constexpr auto cInstalled = R"({
+        "manifestDigest": "preinstalledDigest",
+        "itemId": "boot",
+        "subjectId": "nodeType",
+        "instance": 0,
+        "state": "active",
+        "version": "1.0.0",
+        "partitionIndex": 0,
+        "preinstalled": true
+    })";
+
+    for (const auto& testCase : cTestCases) {
+        LOG_INF() << "Test case" << Log::Field("pendingBootID", testCase.mPendingBootID.c_str())
+                  << Log::Field("bootID", testCase.mBootID.c_str());
+
+        std::string pending = R"({
+            "itemId": "updateItem1",
+            "subjectId": "updateSubject1",
+            "instance": 1,
+            "manifestDigest": "updateDigest",
+            "state": "activating",
+            "version": "1.0.1",
+            "partitionIndex": 1,
+            "preinstalled": false)";
+
+        if (!testCase.mPendingBootID.empty()) {
+            pending += R"(, "bootId": ")" + testCase.mPendingBootID + R"(")";
+        }
+
+        ASSERT_TRUE(common::utils::WriteFile(cInstalledInstance, cInstalled).IsNone());
+        ASSERT_TRUE(common::utils::WriteFile(cPendingInstance, pending + "}").IsNone());
+        ASSERT_TRUE(common::utils::WriteFile(cBootIDFile, testCase.mBootID + "\n").IsNone());
+
+        EXPECT_CALL(*mMockBootController, GetCurrentBoot).WillOnce(Return(0u));
+        EXPECT_CALL(*mMockBootController, GetMainBoot).WillOnce(Return(0u));
+        EXPECT_CALL(*mMockBootController, SetBootOK).WillOnce(Return(ErrorEnum::eNone));
+
+        if (testCase.mFailed) {
+            EXPECT_CALL(*mMockBootController, SetMainBoot).Times(0);
+            EXPECT_CALL(*mPartitionManager, CopyDevice(cPartition1.string(), cPartition2.string()))
+                .WillOnce(Return(ErrorEnum::eNone));
+        } else {
+            EXPECT_CALL(*mMockBootController, SetMainBoot(1)).WillOnce(Return(ErrorEnum::eNone));
+            EXPECT_CALL(*mPartitionManager, CopyDevice).Times(0);
+        }
+
+        auto runtime        = std::make_unique<TestBootRuntime>(mPartitionManager, mMockBootController);
+        auto statusReceiver = std::make_unique<InstanceStatusReceiverStub>();
+
+        auto err = runtime->Init(
+            mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, *statusReceiver, mSystemdConn);
+        ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+        err = runtime->Start();
+        ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+        std::vector<InstanceStatus> statuses;
+
+        err = statusReceiver->GetStatuses(statuses, std::chrono::seconds(1));
+        ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+        ASSERT_EQ(statuses.size(), 2u);
+        EXPECT_STREQ(statuses[0].mManifestDigest.CStr(), "updateDigest");
+        EXPECT_EQ(statuses[0].mState, testCase.mFailed ? InstanceStateEnum::eFailed : InstanceStateEnum::eActivating);
+        EXPECT_EQ(statuses[1].mState, InstanceStateEnum::eActive);
+        EXPECT_STREQ(statuses[1].mManifestDigest.CStr(), "preinstalledDigest");
+
+        std::vector<StaticString<cIDLen>> runtimesToReboot;
+
+        err = statusReceiver->GetRuntimesToReboot(runtimesToReboot, std::chrono::milliseconds(100));
+        EXPECT_EQ(err.IsNone(), !testCase.mFailed) << tests::utils::ErrorToStr(err);
+
+        EXPECT_EQ(std::filesystem::exists(cPendingInstance), !testCase.mFailed);
+
+        err = runtime->Stop();
+        ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+    }
 }
 
 } // namespace aos::sm::launcher
