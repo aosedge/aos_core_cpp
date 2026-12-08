@@ -84,6 +84,8 @@ private:
     static constexpr auto cDefaultTimeout      = std::chrono::minutes(1);
     static constexpr auto cProvisioningTimeout = std::chrono::minutes(5);
 
+    Error CheckProvisioningAllowed();
+
     template <typename R>
     grpc::Status ForwardRequest(R request)
     {
