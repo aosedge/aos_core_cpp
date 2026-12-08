@@ -313,6 +313,7 @@ private:
     iamclient::CertHandlerItf*                                     mCertHandler {};
     rootcerts::RootCertsItf*                                       mRootCerts {};
     std::atomic_bool                                               mIsRunning {};
+    bool                                                           mCloudConnectionEnabled {true};
     SystemInfo                                                     mSystemInfo;
     std::mutex                                                     mSubscribersMutex;
     std::vector<cloudconnection::ConnectionListenerItf*>           mSubscribers;
