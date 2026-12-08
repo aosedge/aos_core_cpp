@@ -157,7 +157,7 @@ void AosCore::Init(const std::string& configFile, bool provisioning)
     err = mNodeManager.Init(mAllocator, mDatabase);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize node manager");
 
-    err = mProvisionManager.Init(mIAMServer, mCertHandler);
+    err = mProvisionManager.Init(mIAMServer, mCertHandler, mCertLoader, mAllocator);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize provision manager");
 
     err = mIAMServer.Init(config.mValue.mIAMServer, mCertHandler, *mIdentHandler, *mPermHandler, mCertLoader,
