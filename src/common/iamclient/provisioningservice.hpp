@@ -45,24 +45,6 @@ public:
     Error GetCertKeyStorageIDs(const String& nodeID, Array<StaticString<cStorageIDLen>>& storageIDs) const override;
 
     /**
-     * Starts node provisioning.
-     *
-     * @param nodeID node ID.
-     * @param password password.
-     * @returns Error.
-     */
-    Error StartProvisioning(const String& nodeID, const String& password) override;
-
-    /**
-     * Finishes node provisioning.
-     *
-     * @param nodeID node ID.
-     * @param password password.
-     * @returns Error.
-     */
-    Error FinishProvisioning(const String& nodeID, const String& password) override;
-
-    /**
      * Deprovisions node.
      *
      * @param nodeID node ID.

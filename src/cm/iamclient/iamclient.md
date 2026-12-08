@@ -81,8 +81,6 @@ classDiagram
     class ProvisioningItf ["aos::iamclient::ProvisioningItf"] {
         <<interface>>
         +GetCertTypes()
-        +StartProvisioning()
-        +FinishProvisioning()
         +Deprovision()
     }
 

@@ -291,8 +291,6 @@ private:
     void  HandleMessage(const ResponseInfo& info, const StateAcceptance& state);
     void  HandleMessage(const ResponseInfo& info, const UpdateState& state);
     void  HandleMessage(const ResponseInfo& info, const OverrideEnvVarsRequest& request);
-    void  HandleMessage(const ResponseInfo& info, const StartProvisioningRequest& request);
-    void  HandleMessage(const ResponseInfo& info, const FinishProvisioningRequest& request);
     void  HandleMessage(const ResponseInfo& info, const DeprovisioningRequest& request);
     void  HandleMessage(const ResponseInfo& info, const DesiredUnitRootCertificates& desiredRootCerts);
     void  HandleMessage(const ResponseInfo& info, const RenewCertsNotification& notification);

@@ -100,66 +100,6 @@ Error ProvisioningService::GetCertKeyStorageIDs(
     }
 }
 
-Error ProvisioningService::StartProvisioning(const String& nodeID, const String& password)
-{
-    std::lock_guard lock {mMutex};
-
-    LOG_INF() << "Start provisioning" << Log::Field("nodeID", nodeID);
-
-    try {
-        auto ctx = std::make_unique<grpc::ClientContext>();
-        ctx->set_deadline(std::chrono::system_clock::now() + cProvisioningTimeout);
-
-        iamanager::v7::StartProvisioningRequest  request;
-        iamanager::v7::StartProvisioningResponse response;
-
-        request.set_node_id(nodeID.CStr());
-        request.set_password(password.CStr());
-
-        if (auto status = mStub->StartProvisioning(ctx.get(), request, &response); !status.ok()) {
-            return Error(ErrorEnum::eRuntime, status.error_message().c_str());
-        }
-
-        if (response.has_error()) {
-            return Error(response.error().exit_code(), response.error().message().c_str());
-        }
-
-        return ErrorEnum::eNone;
-    } catch (const std::exception& e) {
-        return AOS_ERROR_WRAP(utils::ToAosError(e, ErrorEnum::eRuntime));
-    }
-}
-
-Error ProvisioningService::FinishProvisioning(const String& nodeID, const String& password)
-{
-    std::lock_guard lock {mMutex};
-
-    LOG_INF() << "Finish provisioning" << Log::Field("nodeID", nodeID);
-
-    try {
-        auto ctx = std::make_unique<grpc::ClientContext>();
-        ctx->set_deadline(std::chrono::system_clock::now() + cProvisioningTimeout);
-
-        iamanager::v7::FinishProvisioningRequest  request;
-        iamanager::v7::FinishProvisioningResponse response;
-
-        request.set_node_id(nodeID.CStr());
-        request.set_password(password.CStr());
-
-        if (auto status = mStub->FinishProvisioning(ctx.get(), request, &response); !status.ok()) {
-            return Error(ErrorEnum::eRuntime, status.error_message().c_str());
-        }
-
-        if (response.has_error()) {
-            return Error(response.error().exit_code(), response.error().message().c_str());
-        }
-
-        return ErrorEnum::eNone;
-    } catch (const std::exception& e) {
-        return AOS_ERROR_WRAP(utils::ToAosError(e, ErrorEnum::eRuntime));
-    }
-}
-
 Error ProvisioningService::Deprovision(const String& nodeID, const String& password)
 {
     std::lock_guard lock {mMutex};
