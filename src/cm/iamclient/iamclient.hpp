@@ -9,7 +9,6 @@
 
 #include <common/iamclient/certificateservice.hpp>
 #include <common/iamclient/nodesservice.hpp>
-#include <common/iamclient/provisioningservice.hpp>
 #include <common/iamclient/publiccertservice.hpp>
 #include <common/iamclient/publiccurrentnodeservice.hpp>
 #include <common/iamclient/publicidentityservice.hpp>
@@ -26,7 +25,6 @@ namespace aos::cm::iamclient {
  */
 class IAMClient : public aos::common::iamclient::CertificateService,
                   public aos::common::iamclient::NodesService,
-                  public aos::common::iamclient::ProvisioningService,
                   public aos::common::iamclient::PublicCertService,
                   public aos::common::iamclient::PublicNodesService,
                   public aos::common::iamclient::PublicCurrentNodeService,

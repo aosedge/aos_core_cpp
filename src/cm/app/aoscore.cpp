@@ -71,7 +71,7 @@ void AosCore::Init(const std::string& configFile)
     // Initialize communication
 
     err = mCommunication.Init(mConfig, mIAMClient, mIAMClient, mIAMClient, mCertLoader, mCryptoProvider, mCryptoHelper,
-        mCryptoProvider, mUpdateManager, mStorageState, mSMController, mLauncher, mIAMClient, mIAMClient, mRootCerts);
+        mCryptoProvider, mUpdateManager, mStorageState, mSMController, mLauncher, mIAMClient, mRootCerts);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize communication");
 
     InitDatabase();

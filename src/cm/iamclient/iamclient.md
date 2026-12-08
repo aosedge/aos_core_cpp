@@ -21,7 +21,6 @@ The `IAMClientItf` interface requires:
 * [aos::iamclient::CertProviderItf][cert-provider-itf] - provides info about current keys and certificates
 * [aos::iamclient::NodeHandlerItf][node-handler-itf] - handles node states (pause, resume)
 * [aos::iamclient::NodeInfoProviderItf][node-info-provider-itf] - provides nodes info
-* [aos::iamclient::ProvisioningItf][provisioning-itf] - performs node provisioning
 
 ### Service implementation mapping
 
@@ -33,7 +32,6 @@ The `IAMClientItf` interface requires:
 | [PublicCertService][public-cert-service] | `CertProviderItf` | Public IAM Certificate Service client |
 | [NodesService][nodes-service] | `NodeHandlerItf` | Protected IAM Nodes Service client |
 | [PublicNodesService][public-nodes-service] | `NodeInfoProviderItf` | Public IAM Nodes Service client |
-| [ProvisioningService][provisioning-service] | `ProvisioningItf` | Protected IAM Provisioning Service client |
 
 ### Additional interface
 
@@ -78,14 +76,6 @@ classDiagram
         +GetNodeInfo()
     }
 
-    class ProvisioningItf ["aos::iamclient::ProvisioningItf"] {
-        <<interface>>
-        +GetCertTypes()
-        +StartProvisioning()
-        +FinishProvisioning()
-        +Deprovision()
-    }
-
     class CertKeyListenerItf ["aos::iamclient::CertKeyListenerItf"] {
         <<interface>>
         +OnCertKeyChanged()
@@ -103,29 +93,23 @@ classDiagram
     class PublicNodesService ["aos::common::iamclient::PublicNodesService"] {
     }
 
-    class ProvisioningService ["aos::common::iamclient::ProvisioningService"] {
-    }
-
     %% IAMClientItf implements all required interfaces
     IAMClientItf ..|> CertHandlerItf
     IAMClientItf ..|> CertProviderItf
     IAMClientItf ..|> NodeHandlerItf
     IAMClientItf ..|> NodeInfoProviderItf
-    IAMClientItf ..|> ProvisioningItf
 
     %% Service classes implement specific interfaces
     CertificateService ..|> CertHandlerItf
     PublicCertService ..|> CertProviderItf
     NodesService ..|> NodeHandlerItf
     PublicNodesService ..|> NodeInfoProviderItf
-    ProvisioningService ..|> ProvisioningItf
 
     %% IAMClient inherits from all service classes
     IAMClient --|> CertificateService
     IAMClient --|> PublicCertService
     IAMClient --|> NodesService
     IAMClient --|> PublicNodesService
-    IAMClient --|> ProvisioningService
     IAMClient ..|> CertKeyListenerItf
 
     %% IAMClient indirectly implements IAMClientItf
@@ -140,9 +124,8 @@ and automatically reconnects all gRPC services to the IAM server using the updat
 1. Certificate change notification received
 2. Reconnect `CertificateService` to protected IAM server
 3. Reconnect `NodesService` to protected IAM server
-4. Reconnect `ProvisioningService` to protected IAM server
-5. Reconnect `PublicCertService` to public IAM server
-6. Reconnect `PublicNodesService` to public IAM server
+4. Reconnect `PublicCertService` to public IAM server
+5. Reconnect `PublicNodesService` to public IAM server
 
 ## Usage
 
@@ -169,10 +152,8 @@ Once initialized, `IAMClient` can be used through any of the implemented interfa
 [cert-provider-itf]: https://github.com/aosedge/aos_core_lib_cpp/blob/main/src/core/common/iamclient/itf/certprovider.hpp
 [node-handler-itf]: https://github.com/aosedge/aos_core_lib_cpp/blob/main/src/core/common/iamclient/itf/nodehandler.hpp
 [node-info-provider-itf]: https://github.com/aosedge/aos_core_lib_cpp/blob/main/src/core/common/iamclient/itf/nodeinfoprovider.hpp
-[provisioning-itf]: https://github.com/aosedge/aos_core_lib_cpp/blob/main/src/core/common/iamclient/itf/provisioning.hpp
 [cert-listener-itf]: https://github.com/aosedge/aos_core_lib_cpp/blob/main/src/core/common/iamclient/itf/certlistener.hpp
 [cert-service]: https://github.com/aosedge/aos_core_cpp/tree/feature_unification/src/common/iamclient/certificateservice.hpp
 [public-cert-service]: https://github.com/aosedge/aos_core_cpp/tree/feature_unification/src/common/iamclient/publiccertservice.hpp
 [nodes-service]: https://github.com/aosedge/aos_core_cpp/tree/feature_unification/src/common/iamclient/nodesservice.hpp
 [public-nodes-service]: https://github.com/aosedge/aos_core_cpp/tree/feature_unification/src/common/iamclient/publicnodeservice.hpp
-[provisioning-service]: https://github.com/aosedge/aos_core_cpp/tree/feature_unification/src/common/iamclient/provisioningservice.hpp

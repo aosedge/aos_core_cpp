@@ -38,11 +38,9 @@
 #include <core/common/iamclient/itf/certprovider.hpp>
 #include <core/common/iamclient/itf/currentnodeinfoprovider.hpp>
 #include <core/common/iamclient/itf/identprovider.hpp>
-#include <core/common/iamclient/itf/provisioning.hpp>
 #include <core/common/tools/cancelcontext.hpp>
 #include <core/common/tools/error.hpp>
 #include <core/common/types/certificates.hpp>
-#include <core/common/types/provisioning.hpp>
 #include <core/iam/certhandler/certhandler.hpp>
 
 #include <cm/config/config.hpp>
@@ -74,7 +72,6 @@ public:
      * @param logProvider log provider.
      * @param envVarHandler environment variable handler.
      * @param certHandler certificate handler.
-     * @param provisioningHandler provisioning handler.
      * @param rootCerts root certificates handler.
      * @return Error.
      */
@@ -84,8 +81,7 @@ public:
         crypto::CryptoHelper& cryptoHelper, crypto::UUIDItf& uuidProvider,
         updatemanager::UpdateManagerItf& updateManager, storagestate::StateHandlerItf& stateHandler,
         smcontroller::LogProviderItf& logProvider, launcher::EnvVarHandlerItf& envVarHandler,
-        iamclient::CertHandlerItf& certHandler, iamclient::ProvisioningItf& provisioningHandler,
-        rootcerts::RootCertsItf& rootCerts);
+        iamclient::CertHandlerItf& certHandler, rootcerts::RootCertsItf& rootCerts);
 
     /**
      * Starts communication.
@@ -291,9 +287,6 @@ private:
     void  HandleMessage(const ResponseInfo& info, const StateAcceptance& state);
     void  HandleMessage(const ResponseInfo& info, const UpdateState& state);
     void  HandleMessage(const ResponseInfo& info, const OverrideEnvVarsRequest& request);
-    void  HandleMessage(const ResponseInfo& info, const StartProvisioningRequest& request);
-    void  HandleMessage(const ResponseInfo& info, const FinishProvisioningRequest& request);
-    void  HandleMessage(const ResponseInfo& info, const DeprovisioningRequest& request);
     void  HandleMessage(const ResponseInfo& info, const DesiredUnitRootCertificates& desiredRootCerts);
     void  HandleMessage(const ResponseInfo& info, const RenewCertsNotification& notification);
     void  HandleMessage(const ResponseInfo& info, const IssuedUnitCerts& certs);
@@ -302,7 +295,6 @@ private:
     Error SendAck(const std::string& correlationId);
     Error SendIssueUnitCerts(const IssueUnitCerts& certs);
     Error SendInstallUnitCertsConfirmation(const InstallUnitCertsConfirmation& confirmation);
-    Error SendProvisioningResponse(const std::string& correlationId, Poco::JSON::Object::Ptr response);
     void  OnResponseReceived(const ResponseInfo& info, ResponseMessageVariantPtr message);
     void  WriteToMessageLog(const std::string& direction, const std::string& message);
 
@@ -319,7 +311,6 @@ private:
     smcontroller::LogProviderItf*                                  mLogProvider {};
     launcher::EnvVarHandlerItf*                                    mEnvVarHandler {};
     iamclient::CertHandlerItf*                                     mCertHandler {};
-    iamclient::ProvisioningItf*                                    mProvisioningHandler {};
     rootcerts::RootCertsItf*                                       mRootCerts {};
     std::atomic_bool                                               mIsRunning {};
     SystemInfo                                                     mSystemInfo;

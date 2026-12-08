@@ -40,11 +40,6 @@ Error IAMClient::Init(const std::string& iamProtectedServerURL, const std::strin
         return err;
     }
 
-    err = ProvisioningService::Init(iamProtectedServerURL, certStorage, tlsCredentials, insecureConnection);
-    if (!err.IsNone()) {
-        return err;
-    }
-
     err = PublicNodesService::Init(iamPublicServerURL, tlsCredentials, true, true, certStorage);
     if (!err.IsNone()) {
         return err;
@@ -87,13 +82,6 @@ Error IAMClient::ReconnectClient()
     err = NodesService::Reconnect();
     if (!err.IsNone()) {
         LOG_WRN() << "Failed to reconnect nodes service" << Log::Field(err);
-
-        return err;
-    }
-
-    err = ProvisioningService::Reconnect();
-    if (!err.IsNone()) {
-        LOG_WRN() << "Failed to reconnect provisioning service" << Log::Field(err);
 
         return err;
     }
