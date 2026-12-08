@@ -12,10 +12,13 @@
 #include <string>
 #include <unordered_set>
 
+#include <core/iam/certhandler/itf/hsmdatastorage.hpp>
 #include <core/iam/currentnode/itf/currentnodehandler.hpp>
 #include <core/iam/currentnode/itf/nodeidprovider.hpp>
 
 #include <iam/config/config.hpp>
+
+#include "nodestatestorage.hpp"
 
 namespace aos::iam::currentnode {
 
@@ -29,9 +32,12 @@ public:
      *
      * @param config node configuration
      * @param nodeIDProvider node ID provider.
+     * @param hsmDataStorage HSM data storage to store the node state.
+     * @param stateStorageID certificate storage ID which token keeps the node state.
      * @return Error
      */
-    Error Init(const iam::config::NodeInfoConfig& config, NodeIDProviderItf& nodeIDProvider);
+    Error Init(const iam::config::NodeInfoConfig& config, NodeIDProviderItf& nodeIDProvider,
+        certhandler::HSMDataStorageItf& hsmDataStorage, const std::string& stateStorageID);
 
     /**
      * Returns current node info    .
@@ -78,14 +84,12 @@ private:
     Error InitOSInfo(const iam::config::NodeInfoConfig& config);
     Error InitAtrributesInfo(const iam::config::NodeInfoConfig& config);
     Error InitPartitionInfo(const iam::config::NodeInfoConfig& config);
-    Error ReadNodeState();
     void  NotifyNodeInfoChanged() const;
-    Error UpdateProvisionFile(const NodeState& state) const;
 
     mutable std::mutex                                         mMutex;
     std::unordered_set<iamclient::CurrentNodeInfoListenerItf*> mListeners;
     std::string                                                mMemInfoPath;
-    std::string                                                mProvisioningStatusPath;
+    NodeStateStorage                                           mNodeStateStorage;
     NodeInfo                                                   mNodeInfo;
 };
 
