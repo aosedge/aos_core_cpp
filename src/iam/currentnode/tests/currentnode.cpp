@@ -390,7 +390,7 @@ TEST_F(CurrentNodeTest, GetCurrentNodeInfoReadsProvisioningStateFromFile)
     EXPECT_EQ(nodeInfo.mState, NodeStateEnum::eUnprovisioned)
         << "Expected unprovisioned state, got: " << nodeInfo.mState;
 
-    SetStateFile(NodeStateEnum::eProvisioned);
+    SetStateFile(NodeStateEnum::eAttached);
 
     err = InitHandler(handler, config);
     ASSERT_TRUE(err.IsNone()) << "Init should succeed, err = " << err.Message();
@@ -398,7 +398,7 @@ TEST_F(CurrentNodeTest, GetCurrentNodeInfoReadsProvisioningStateFromFile)
     err = handler.GetCurrentNodeInfo(nodeInfo);
     ASSERT_TRUE(err.IsNone()) << "GetCurrentNodeInfo should succeed, err = " << err.Message();
 
-    EXPECT_EQ(nodeInfo.mState, NodeStateEnum::eProvisioned) << "Expected provisioned state, got: " << nodeInfo.mState;
+    EXPECT_EQ(nodeInfo.mState, NodeStateEnum::eAttached) << "Expected attached state, got: " << nodeInfo.mState;
 }
 
 TEST_F(CurrentNodeTest, NodeConfigOSAndArchInfoApplied)
@@ -422,7 +422,7 @@ TEST_F(CurrentNodeTest, NodeConfigOSAndArchInfoApplied)
     EXPECT_EQ(nodeInfo.mState, NodeStateEnum::eUnprovisioned)
         << "Expected unprovisioned state, got: " << nodeInfo.mState;
 
-    SetStateFile(NodeStateEnum::eProvisioned);
+    SetStateFile(NodeStateEnum::eAttached);
 
     err = InitHandler(handler, config);
     ASSERT_TRUE(err.IsNone()) << "Init should succeed, err = " << err.Message();
@@ -456,21 +456,21 @@ TEST_F(CurrentNodeTest, CheckStates)
     };
 
     const std::vector<TestCase> testCases = {
-        {[&handler]() { return handler.SetState(NodeStateEnum::eProvisioned); }, NodeStateEnum::eProvisioned, false},
-        {[&handler]() { return handler.SetState(NodeStateEnum::eProvisioned); }, NodeStateEnum::eProvisioned, false},
-        {[&handler]() { return handler.SetConnected(true); }, NodeStateEnum::eProvisioned, true},
-        {[&handler]() { return handler.SetConnected(true); }, NodeStateEnum::eProvisioned, true},
+        {[&handler]() { return handler.SetState(NodeStateEnum::eAttached); }, NodeStateEnum::eAttached, false},
+        {[&handler]() { return handler.SetState(NodeStateEnum::eAttached); }, NodeStateEnum::eAttached, false},
+        {[&handler]() { return handler.SetConnected(true); }, NodeStateEnum::eAttached, true},
+        {[&handler]() { return handler.SetConnected(true); }, NodeStateEnum::eAttached, true},
         {[&handler]() { return handler.SetState(NodeStateEnum::ePaused); }, NodeStateEnum::ePaused, true},
         {[&handler]() { return handler.SetState(NodeStateEnum::ePaused); }, NodeStateEnum::ePaused, true},
-        {[&handler]() { return handler.SetState(NodeStateEnum::eProvisioned); }, NodeStateEnum::eProvisioned, true},
-        {[&handler]() { return handler.SetState(NodeStateEnum::eProvisioned); }, NodeStateEnum::eProvisioned, true},
-        {[&handler]() { return handler.SetConnected(false); }, NodeStateEnum::eProvisioned, false},
-        {[&handler]() { return handler.SetConnected(false); }, NodeStateEnum::eProvisioned, false},
+        {[&handler]() { return handler.SetState(NodeStateEnum::eAttached); }, NodeStateEnum::eAttached, true},
+        {[&handler]() { return handler.SetState(NodeStateEnum::eAttached); }, NodeStateEnum::eAttached, true},
+        {[&handler]() { return handler.SetConnected(false); }, NodeStateEnum::eAttached, false},
+        {[&handler]() { return handler.SetConnected(false); }, NodeStateEnum::eAttached, false},
         {[&handler]() { return handler.SetState(NodeStateEnum::ePaused); }, NodeStateEnum::ePaused, false},
-        {[&handler]() { return handler.SetState(NodeStateEnum::eProvisioned); }, NodeStateEnum::eProvisioned, false},
-        {[&handler]() { return handler.SetConnected(true); }, NodeStateEnum::eProvisioned, true},
+        {[&handler]() { return handler.SetState(NodeStateEnum::eAttached); }, NodeStateEnum::eAttached, false},
+        {[&handler]() { return handler.SetConnected(true); }, NodeStateEnum::eAttached, true},
         {[&handler]() { return handler.SetState(NodeStateEnum::ePaused); }, NodeStateEnum::ePaused, true},
-        {[&handler]() { return handler.SetState(NodeStateEnum::eProvisioned); }, NodeStateEnum::eProvisioned, true},
+        {[&handler]() { return handler.SetState(NodeStateEnum::eAttached); }, NodeStateEnum::eAttached, true},
         {[&handler]() { return handler.SetState(NodeStateEnum::eUnprovisioned); }, NodeStateEnum::eUnprovisioned, true},
         {[&handler]() { return handler.SetState(NodeStateEnum::eUnprovisioned); }, NodeStateEnum::eUnprovisioned, true},
         {[&handler]() { return handler.SetConnected(false); }, NodeStateEnum::eUnprovisioned, false},
@@ -532,7 +532,7 @@ TEST_F(CurrentNodeTest, ListenersAreNotNotifiedIfStateNotChanged)
 
 TEST_F(CurrentNodeTest, ObserversAreNotifiedOnStateChange)
 {
-    SetStateFile(NodeStateEnum::eProvisioned);
+    SetStateFile(NodeStateEnum::eAttached);
 
     iamclient::CurrentNodeInfoListenerMock listener1, listener2;
     CurrentNodeHandler                     handler;

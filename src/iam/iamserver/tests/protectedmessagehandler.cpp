@@ -223,7 +223,7 @@ TEST_F(ProtectedMessageHandlerTest, ResumeNodeSucceeds)
 
     EXPECT_CALL(mNodeManager, SetNodeState).WillOnce(Invoke([](const String& nodeID, NodeState state) {
         EXPECT_EQ(nodeID, "node0");
-        EXPECT_EQ(state.GetValue(), NodeStateEnum::eProvisioned);
+        EXPECT_EQ(state.GetValue(), NodeStateEnum::eAttached);
 
         return ErrorEnum::eNone;
     }));
@@ -250,7 +250,7 @@ TEST_F(ProtectedMessageHandlerTest, ResumeNodeFails)
 
     EXPECT_CALL(mNodeManager, SetNodeState).WillOnce(Invoke([](const String& nodeID, NodeState state) {
         EXPECT_EQ(nodeID, "node0");
-        EXPECT_EQ(state.GetValue(), NodeStateEnum::eProvisioned);
+        EXPECT_EQ(state.GetValue(), NodeStateEnum::eAttached);
 
         return ErrorEnum::eFailed;
     }));
@@ -788,9 +788,9 @@ TEST_F(SecondaryNodeProvisioningModeTest, ProvisioningSequenceSucceeds)
         request.set_node_id("node0");
 
         EXPECT_CALL(mProvisionManager, FinishProvisioning).WillOnce(Return(ErrorEnum::eNone));
-        EXPECT_CALL(mCurrentNodeHandler, SetState(NodeState(NodeStateEnum::eProvisioned)))
+        EXPECT_CALL(mCurrentNodeHandler, SetState(NodeState(NodeStateEnum::eAttached)))
             .WillOnce(Return(ErrorEnum::eNone));
-        EXPECT_CALL(mNodeManager, SetNodeState(String("node0"), NodeState(NodeStateEnum::eProvisioned)))
+        EXPECT_CALL(mNodeManager, SetNodeState(String("node0"), NodeState(NodeStateEnum::eAttached)))
             .WillOnce(Return(ErrorEnum::eNone));
 
         auto status = provisioningStub->FinishProvisioning(&context, request, &response);

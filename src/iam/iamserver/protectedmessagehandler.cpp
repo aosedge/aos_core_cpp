@@ -156,7 +156,7 @@ grpc::Status ProtectedMessageHandler::ResumeNode([[maybe_unused]] grpc::ServerCo
         }
     }
 
-    if (auto err = SetNodeState(nodeID, NodeStateEnum::eProvisioned); !err.IsNone()) {
+    if (auto err = SetNodeState(nodeID, NodeStateEnum::eAttached); !err.IsNone()) {
         LOG_ERR() << "Set node state failed: error=" << err;
 
         common::pbconvert::SetErrorInfo(err, *response);
@@ -260,7 +260,7 @@ grpc::Status ProtectedMessageHandler::FinishProvisioning([[maybe_unused]] grpc::
         }
     }
 
-    if (auto err = SetNodeState(nodeID, NodeStateEnum::eProvisioned); !err.IsNone()) {
+    if (auto err = SetNodeState(nodeID, NodeStateEnum::eAttached); !err.IsNone()) {
         LOG_ERR() << "Set node state failed: error=" << err;
 
         common::pbconvert::SetErrorInfo(err, *response);

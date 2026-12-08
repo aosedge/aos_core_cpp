@@ -31,8 +31,8 @@ namespace {
  * Static
  **********************************************************************************************************************/
 
-constexpr auto cServerURL        = "0.0.0.0:50051";
-const auto     cProvisionedState = NodeState(NodeStateEnum::eProvisioned);
+constexpr auto cServerURL     = "0.0.0.0:50051";
+const auto     cAttachedState = NodeState(NodeStateEnum::eAttached);
 
 class TestServer : public iamproto::IAMPublicNodesService::Service {
 public:
@@ -142,7 +142,7 @@ TEST_F(NodeControllerTest, RegisterNode)
     ASSERT_NE(stream, nullptr) << "Failed to create client stream";
 
     mOutgoingMessage.mutable_node_info()->set_node_id("node1");
-    mOutgoingMessage.mutable_node_info()->set_state(cProvisionedState.ToString().CStr());
+    mOutgoingMessage.mutable_node_info()->set_state(cAttachedState.ToString().CStr());
 
     stream->Write(mOutgoingMessage);
 
@@ -156,7 +156,7 @@ TEST_F(NodeControllerTest, RegisterNode2ClientsWithSameID)
         streams;
 
     mOutgoingMessage.mutable_node_info()->set_node_id("node1");
-    mOutgoingMessage.mutable_node_info()->set_state(cProvisionedState.ToString().CStr());
+    mOutgoingMessage.mutable_node_info()->set_state(cAttachedState.ToString().CStr());
 
     for (size_t i = 0; i < 2; ++i) {
         stubs.push_back(CreateClientStub(cServerURL));
@@ -190,7 +190,7 @@ TEST_F(NodeControllerTest, StartProvisioningFailsOnUnknownNodeID)
     ASSERT_NE(stream, nullptr) << "Failed to create client stream";
 
     mOutgoingMessage.mutable_node_info()->set_node_id("node1");
-    mOutgoingMessage.mutable_node_info()->set_state(cProvisionedState.ToString().CStr());
+    mOutgoingMessage.mutable_node_info()->set_state(cAttachedState.ToString().CStr());
 
     stream->Write(mOutgoingMessage);
 
@@ -206,7 +206,7 @@ TEST_F(NodeControllerTest, StartProvisioningFailsDueTimeout)
     ASSERT_NE(stream, nullptr) << "Failed to create client stream";
 
     mOutgoingMessage.mutable_node_info()->set_node_id("node1");
-    mOutgoingMessage.mutable_node_info()->set_state(cProvisionedState.ToString().CStr());
+    mOutgoingMessage.mutable_node_info()->set_state(cAttachedState.ToString().CStr());
 
     stream->Write(mOutgoingMessage);
 
@@ -243,7 +243,7 @@ TEST_F(NodeControllerTest, StartProvisioningSucceeds)
     ASSERT_NE(stream, nullptr) << "Failed to create client stream";
 
     mOutgoingMessage.mutable_node_info()->set_node_id("node1");
-    mOutgoingMessage.mutable_node_info()->set_state(cProvisionedState.ToString().CStr());
+    mOutgoingMessage.mutable_node_info()->set_state(cAttachedState.ToString().CStr());
 
     ASSERT_TRUE(stream->Write(mOutgoingMessage));
 
@@ -293,7 +293,7 @@ TEST_F(NodeControllerTest, FinishProvisioningSucceeds)
     ASSERT_NE(stream, nullptr) << "Failed to create client stream";
 
     mOutgoingMessage.mutable_node_info()->set_node_id("node1");
-    mOutgoingMessage.mutable_node_info()->set_state(cProvisionedState.ToString().CStr());
+    mOutgoingMessage.mutable_node_info()->set_state(cAttachedState.ToString().CStr());
 
     stream->Write(mOutgoingMessage);
 
@@ -345,7 +345,7 @@ TEST_F(NodeControllerTest, DeprovisionSucceeds)
     ASSERT_NE(stream, nullptr) << "Failed to create client stream";
 
     mOutgoingMessage.mutable_node_info()->set_node_id("node1");
-    mOutgoingMessage.mutable_node_info()->set_state(cProvisionedState.ToString().CStr());
+    mOutgoingMessage.mutable_node_info()->set_state(cAttachedState.ToString().CStr());
 
     stream->Write(mOutgoingMessage);
 
@@ -397,7 +397,7 @@ TEST_F(NodeControllerTest, PauseNodeSucceeds)
     ASSERT_NE(stream, nullptr) << "Failed to create client stream";
 
     mOutgoingMessage.mutable_node_info()->set_node_id("node1");
-    mOutgoingMessage.mutable_node_info()->set_state(cProvisionedState.ToString().CStr());
+    mOutgoingMessage.mutable_node_info()->set_state(cAttachedState.ToString().CStr());
 
     stream->Write(mOutgoingMessage);
 
@@ -449,7 +449,7 @@ TEST_F(NodeControllerTest, ResumeNodeSucceeds)
     ASSERT_NE(stream, nullptr) << "Failed to create client stream";
 
     mOutgoingMessage.mutable_node_info()->set_node_id("node1");
-    mOutgoingMessage.mutable_node_info()->set_state(cProvisionedState.ToString().CStr());
+    mOutgoingMessage.mutable_node_info()->set_state(cAttachedState.ToString().CStr());
 
     stream->Write(mOutgoingMessage);
 
@@ -501,7 +501,7 @@ TEST_F(NodeControllerTest, CreateKeySucceeds)
     ASSERT_NE(stream, nullptr) << "Failed to create client stream";
 
     mOutgoingMessage.mutable_node_info()->set_node_id("node1");
-    mOutgoingMessage.mutable_node_info()->set_state(cProvisionedState.ToString().CStr());
+    mOutgoingMessage.mutable_node_info()->set_state(cAttachedState.ToString().CStr());
 
     stream->Write(mOutgoingMessage);
 
@@ -553,7 +553,7 @@ TEST_F(NodeControllerTest, ApplyCertSucceeds)
     ASSERT_NE(stream, nullptr) << "Failed to create client stream";
 
     mOutgoingMessage.mutable_node_info()->set_node_id("node1");
-    mOutgoingMessage.mutable_node_info()->set_state(cProvisionedState.ToString().CStr());
+    mOutgoingMessage.mutable_node_info()->set_state(cAttachedState.ToString().CStr());
 
     stream->Write(mOutgoingMessage);
 
@@ -605,7 +605,7 @@ TEST_F(NodeControllerTest, UpdateRootCertsSucceeds)
     ASSERT_NE(stream, nullptr) << "Failed to create client stream";
 
     mOutgoingMessage.mutable_node_info()->set_node_id("node1");
-    mOutgoingMessage.mutable_node_info()->set_state(cProvisionedState.ToString().CStr());
+    mOutgoingMessage.mutable_node_info()->set_state(cAttachedState.ToString().CStr());
 
     stream->Write(mOutgoingMessage);
 
