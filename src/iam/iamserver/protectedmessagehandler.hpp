@@ -87,6 +87,8 @@ private:
     inline static const Error cForwardNotSupportedError
         = {ErrorEnum::eNotSupported, "forwarding requests to other nodes is not supported on secondary node"};
 
+    Error CheckProvisioningAllowed();
+
     template <typename R>
     grpc::Status ForwardRequest(R request)
     {

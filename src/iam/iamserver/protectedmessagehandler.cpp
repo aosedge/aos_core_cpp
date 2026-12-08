@@ -89,6 +89,21 @@ void ProtectedMessageHandler::Close()
  * Private
  **********************************************************************************************************************/
 
+Error ProtectedMessageHandler::CheckProvisioningAllowed()
+{
+    auto nodeInfo = std::make_unique<NodeInfo>();
+
+    if (auto err = GetCurrentNodeHandler()->GetCurrentNodeInfo(*nodeInfo); !err.IsNone()) {
+        return AOS_ERROR_WRAP(err);
+    }
+
+    if (nodeInfo->mState != NodeStateEnum::eUnprovisioned) {
+        return AOS_ERROR_WRAP(Error(ErrorEnum::eWrongState, "provisioning is allowed only in unprovisioned state"));
+    }
+
+    return ErrorEnum::eNone;
+}
+
 /***********************************************************************************************************************
  * IAMPublicNodesService implementation
  **********************************************************************************************************************/
@@ -222,6 +237,14 @@ grpc::Status ProtectedMessageHandler::StartProvisioning([[maybe_unused]] grpc::S
         });
     }
 
+    if (auto err = CheckProvisioningAllowed(); !err.IsNone()) {
+        LOG_ERR() << "Start provisioning failed" << Log::Field(err);
+
+        common::pbconvert::SetErrorInfo(err, *response);
+
+        return grpc::Status::OK;
+    }
+
     if (auto err = mProvisionManager->StartProvisioning(request->password().c_str()); !err.IsNone()) {
         LOG_ERR() << "Start provisioning error: error=" << err;
 
@@ -251,6 +274,14 @@ grpc::Status ProtectedMessageHandler::FinishProvisioning([[maybe_unused]] grpc::
             return status;
         }
     } else {
+        if (auto err = CheckProvisioningAllowed(); !err.IsNone()) {
+            LOG_ERR() << "Finish provisioning failed" << Log::Field(err);
+
+            common::pbconvert::SetErrorInfo(err, *response);
+
+            return grpc::Status::OK;
+        }
+
         if (auto err = mProvisionManager->FinishProvisioning(request->password().c_str()); !err.IsNone()) {
             LOG_ERR() << "Finish provisioning failed: error=" << err;
 

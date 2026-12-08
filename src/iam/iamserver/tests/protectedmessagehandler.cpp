@@ -97,8 +97,9 @@ protected:
     iamclient::CertProviderMock            mCertProvider;
     crypto::CertLoaderStub                 mCertLoader;
 
-    bool mIsMainNode {true};
-    bool mProvisioningMode {false};
+    bool      mIsMainNode {true};
+    bool      mProvisioningMode {false};
+    NodeState mNodeState {NodeStateEnum::eUnprovisioned};
 
 private:
     void SetUp() override;
@@ -124,6 +125,7 @@ void ProtectedMessageHandlerTest::SetUp()
     EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo).WillRepeatedly(Invoke([&](NodeInfo& nodeInfo) {
         nodeInfo.mNodeID   = "node0";
         nodeInfo.mNodeType = "test-type";
+        nodeInfo.mState    = mNodeState;
 
         if (mIsMainNode) {
             nodeInfo.mAttrs.PushBack({"MainNode", ""});
@@ -358,6 +360,60 @@ TEST_F(ProtectedMessageHandlerTest, StartProvisioningFails)
 
     EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eFailed));
     EXPECT_FALSE(response.error().message().empty());
+}
+
+TEST_F(ProtectedMessageHandlerTest, StartProvisioningFailsInWrongState)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMProvisioningService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    for (const auto state :
+        {NodeStateEnum::eProvisioned, NodeStateEnum::eAttached, NodeStateEnum::ePaused, NodeStateEnum::eError}) {
+        mNodeState = state;
+
+        grpc::ClientContext                 context;
+        iamproto::StartProvisioningRequest  request;
+        iamproto::StartProvisioningResponse response;
+
+        request.set_node_id("node0");
+
+        EXPECT_CALL(mProvisionManager, StartProvisioning).Times(0);
+
+        auto status = clientStub->StartProvisioning(&context, request, &response);
+
+        ASSERT_TRUE(status.ok()) << "StartProvisioning failed: code = " << status.error_code()
+                                 << ", message = " << status.error_message();
+
+        EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eWrongState));
+    }
+}
+
+TEST_F(ProtectedMessageHandlerTest, FinishProvisioningFailsInWrongState)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMProvisioningService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    for (const auto state :
+        {NodeStateEnum::eProvisioned, NodeStateEnum::eAttached, NodeStateEnum::ePaused, NodeStateEnum::eError}) {
+        mNodeState = state;
+
+        grpc::ClientContext                  context;
+        iamproto::FinishProvisioningRequest  request;
+        iamproto::FinishProvisioningResponse response;
+
+        request.set_node_id("node0");
+
+        EXPECT_CALL(mProvisionManager, FinishProvisioning).Times(0);
+        EXPECT_CALL(mCurrentNodeHandler, SetState).Times(0);
+        EXPECT_CALL(mNodeManager, SetNodeState).Times(0);
+
+        auto status = clientStub->FinishProvisioning(&context, request, &response);
+
+        ASSERT_TRUE(status.ok()) << "FinishProvisioning failed: code = " << status.error_code()
+                                 << ", message = " << status.error_message();
+
+        EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eWrongState));
+    }
 }
 
 TEST_F(ProtectedMessageHandlerTest, FinishProvisioningSucceeds)
