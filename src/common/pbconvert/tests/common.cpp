@@ -246,7 +246,7 @@ TEST_F(PBConvertCommon, ConvertNodeInfoToAos)
     src.set_max_dmips(1000);
     src.set_total_ram(2048);
     src.set_physical_ram(4096);
-    src.set_state("provisioned");
+    src.set_state("attached");
 
     // Set OSInfo
     auto* osInfo = src.mutable_os_info();
@@ -313,7 +313,7 @@ TEST_F(PBConvertCommon, ConvertNodeInfoToAos)
     EXPECT_EQ(dst.mTotalRAM, 2048);
     EXPECT_TRUE(dst.mPhysicalRAM.HasValue());
     EXPECT_EQ(*dst.mPhysicalRAM, 4096);
-    EXPECT_EQ(dst.mState, aos::NodeStateEnum::eProvisioned);
+    EXPECT_EQ(dst.mState, aos::NodeStateEnum::eAttached);
 
     // Verify OSInfo
     EXPECT_EQ(dst.mOSInfo.mOS, aos::String("linux"));

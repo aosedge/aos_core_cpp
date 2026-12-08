@@ -69,7 +69,7 @@ NodeInfo DefaultNodeInfo(const char* id = "node0")
     nodeInfo.mNodeID      = id;
     nodeInfo.mNodeType    = "main";
     nodeInfo.mTitle       = "node0";
-    nodeInfo.mState       = NodeStateEnum::eProvisioned;
+    nodeInfo.mState       = NodeStateEnum::eAttached;
     nodeInfo.mIsConnected = true;
     nodeInfo.mOSInfo.mOS  = "linux";
     FillArray({CreateCPUInfo(), CreateCPUInfo(), CreateCPUInfo()}, nodeInfo.mCPUs);

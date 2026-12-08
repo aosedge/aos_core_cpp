@@ -111,7 +111,7 @@ TEST_F(CloudProtocolUnitStatus, Nodes)
           R"("Intel Xeon","totalNumCores":8,"totalNumThreads":16,"archInfo":{"architecture":)"
           R"("x86_64","variant":"variant1"},"maxDmips":5000}],"attrs":{"attr1":"value1",)"
           R"("attr2":"value2"},"partitions":[{"name":"part1","types":["type1","type2"],)"
-          R"("totalSize":1073741824}],"state":"provisioned","isConnected":true,)"
+          R"("totalSize":1073741824}],"state":"attached","isConnected":true,)"
           R"("runtimes":[{"identity":{"codename":"runtimeID1"},)"
           R"("runtimeType":"type1","archInfo":{"architecture":"x86_64","variant":"variant1"},)"
           R"("osInfo":{"os":"Linux","version":"5.10","features":["feature1","feature2"]},)"
@@ -176,7 +176,7 @@ TEST_F(CloudProtocolUnitStatus, Nodes)
     unitStatus->mNodes->Back().mResources.Back().mName        = "resourceID2";
     unitStatus->mNodes->Back().mResources.Back().mSharedCount = 2;
 
-    unitStatus->mNodes->Back().mState       = NodeStateEnum::eProvisioned;
+    unitStatus->mNodes->Back().mState       = NodeStateEnum::eAttached;
     unitStatus->mNodes->Back().mIsConnected = true;
 
     unitStatus->mNodes->EmplaceBack();
@@ -479,7 +479,7 @@ TEST_F(CloudProtocolUnitStatus, NodeInfo)
     inNodeInfo->mPartitions.Back().mTotalSize = 1073741824;
     inNodeInfo->mAttrs.EmplaceBack(NodeAttribute {"attr1", "value1"});
     inNodeInfo->mAttrs.EmplaceBack(NodeAttribute {"attr2", "value2"});
-    inNodeInfo->mState       = NodeStateEnum::eProvisioned;
+    inNodeInfo->mState       = NodeStateEnum::eAttached;
     inNodeInfo->mIsConnected = true;
     inNodeInfo->mError       = Error(ErrorEnum::eFailed, "error message");
 
