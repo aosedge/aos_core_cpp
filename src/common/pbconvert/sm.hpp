@@ -137,26 +137,41 @@ Error ConvertFromProto(const servicemanager::v5::InstanceCrashLogRequest& src, R
 Error ConvertFromProto(const servicemanager::v5::LogData& grpcLogData, const String& nodeID, PushLog& aosPushLog);
 
 /**
- * Converts Aos instance info arrays to grpc update instances message.
+ * Converts Aos instance infos to grpc run instances request.
  *
- * @param stopInstances Aos instances to stop.
- * @param startInstances Aos instances to start.
- * @param result grpc update instances message.
+ * @param instances Aos instances to run.
+ * @param[out] result grpc run instances request.
  * @return Error.
  */
-Error ConvertToProto(const Array<aos::InstanceInfo>& stopInstances, const Array<aos::InstanceInfo>& startInstances,
-    servicemanager::v5::UpdateInstances& result);
+Error ConvertToProto(const Array<aos::InstanceInfo>& instances, servicemanager::v5::RunInstancesRequest& result);
 
 /**
- * Converts grpc update instances to Aos instance arrays.
+ * Converts grpc run instances request to Aos instance infos.
  *
- * @param src grpc update instances.
- * @param[out] stopInstances Aos instances to stop.
- * @param[out] startInstances Aos instances to start.
+ * @param src grpc run instances request.
+ * @param[out] instances Aos instances to run.
  * @return Error.
  */
-Error ConvertFromProto(const servicemanager::v5::UpdateInstances& src, Array<InstanceIdent>& stopInstances,
-    Array<InstanceInfo>& startInstances);
+Error ConvertFromProto(const servicemanager::v5::RunInstancesRequest& src, Array<InstanceInfo>& instances);
+
+/**
+ * Converts Aos instance statuses to grpc run instances response.
+ *
+ * @param statuses Aos instance statuses.
+ * @param[out] result grpc run instances response.
+ */
+void ConvertToProto(const Array<InstanceStatus>& statuses, servicemanager::v5::RunInstancesResponse& result);
+
+/**
+ * Converts grpc run instances response to Aos instance statuses.
+ *
+ * @param src grpc run instances response.
+ * @param nodeID node ID to set in the result.
+ * @param[out] statuses Aos instance statuses.
+ * @return Error.
+ */
+Error ConvertFromProto(
+    const servicemanager::v5::RunInstancesResponse& src, const String& nodeID, Array<InstanceStatus>& statuses);
 
 /**
  * Converts grpc average monitoring to Aos node monitoring data.

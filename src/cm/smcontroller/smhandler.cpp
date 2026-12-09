@@ -55,6 +55,11 @@ void SMHandler::Start()
         [](const servicemanager::v5::SMOutgoingMessages& src, servicemanager::v5::SMOutgoingMessages& dst) {
             dst.mutable_average_monitoring()->CopyFrom(src.average_monitoring());
         });
+    mSyncMessageSender.RegisterResponseHandler(
+        [](const servicemanager::v5::SMOutgoingMessages& msg) { return msg.has_run_instances_response(); },
+        [](const servicemanager::v5::SMOutgoingMessages& src, servicemanager::v5::SMOutgoingMessages& dst) {
+            dst.mutable_run_instances_response()->CopyFrom(src.run_instances_response());
+        });
 
     mReadThread    = std::thread([this]() { ReadMessages(); });
     mMessageThread = std::thread([this]() { ProcessMessages(); });
@@ -413,19 +418,28 @@ Error SMHandler::ProcessAlert(const servicemanager::v5::Alert& alert)
     return ErrorEnum::eNone;
 }
 
-Error SMHandler::UpdateInstances(
-    const Array<aos::InstanceInfo>& stopInstances, const Array<aos::InstanceInfo>& startInstances)
+Error SMHandler::RunInstances(const Array<aos::InstanceInfo>& instances, Array<InstanceStatus>& statuses)
 {
-    LOG_DBG() << "Update instances for node" << Log::Field("nodeID", GetNodeID());
+    LOG_DBG() << "Run instances for node" << Log::Field("nodeID", GetNodeID())
+              << Log::Field("numInstances", instances.Size());
 
     servicemanager::v5::SMIncomingMessages inMsg;
-    auto*                                  updateInstances = inMsg.mutable_update_instances();
+    servicemanager::v5::SMOutgoingMessages outMsg;
 
-    if (auto err = common::pbconvert::ConvertToProto(stopInstances, startInstances, *updateInstances); !err.IsNone()) {
+    if (auto err = common::pbconvert::ConvertToProto(instances, *inMsg.mutable_run_instances_request());
+        !err.IsNone()) {
         return err;
     }
 
-    if (auto err = SendMessage(inMsg); !err.IsNone()) {
+    const auto* response = outMsg.mutable_run_instances_response();
+
+    if (auto err = mSyncMessageSender.SendSync(inMsg, outMsg); !err.IsNone()) {
+        return err;
+    }
+
+    statuses.Clear();
+
+    if (auto err = common::pbconvert::ConvertFromProto(*response, GetNodeID(), statuses); !err.IsNone()) {
         return err;
     }
 

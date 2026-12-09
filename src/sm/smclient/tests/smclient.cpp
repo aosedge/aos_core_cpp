@@ -919,7 +919,7 @@ TEST_F(SMClientTest, ProcessGetNodeConfigStatus)
     ASSERT_TRUE(err.IsNone()) << "Stop failed";
 }
 
-TEST_F(SMClientTest, ProcessUpdateInstances)
+TEST_F(SMClientTest, ProcessRunInstancesRequest)
 {
     auto server = std::make_unique<SMServiceStub>(GetConfig().mCMServerURL);
     auto client = std::make_unique<sm::smclient::SMClient>();
@@ -952,16 +952,24 @@ TEST_F(SMClientTest, ProcessUpdateInstances)
             return ErrorEnum::eNone;
         }));
 
-    EXPECT_CALL(mLauncher, UpdateInstances(_, _))
-        .WillOnce(Invoke([](const Array<InstanceIdent>& stopInstances, const Array<InstanceInfo>& startInstances) {
-            EXPECT_EQ(stopInstances.Size(), 1);
-            EXPECT_EQ(stopInstances[0].mItemID, "stop-service");
+    EXPECT_CALL(mLauncher, RunInstances(_, _))
+        .WillOnce(Invoke([](const Array<InstanceInfo>& instances, Array<InstanceStatus>& runStatuses) {
+            EXPECT_EQ(instances.Size(), 1);
+            EXPECT_EQ(instances[0].mItemID, "start-service");
 
-            EXPECT_EQ(startInstances.Size(), 1);
-            EXPECT_EQ(startInstances[0].mItemID, "start-service");
+            InstanceStatus status;
 
-            return ErrorEnum::eNone;
+            static_cast<InstanceIdent&>(status) = static_cast<const InstanceIdent&>(instances[0]);
+            status.mState                       = InstanceStateEnum::eActivating;
+
+            return runStatuses.PushBack(status);
         }));
+
+    EXPECT_CALL(*server, OnRunInstancesResponse(_)).WillOnce(Invoke([](const smproto::RunInstancesResponse& response) {
+        ASSERT_EQ(response.instances_size(), 1);
+        EXPECT_EQ(response.instances(0).instance().item_id(), "start-service");
+        EXPECT_EQ(response.instances(0).state(), "activating");
+    }));
 
     EXPECT_CALL(*server, OnSMInfo(_)).Times(1);
     EXPECT_CALL(*server, OnNodeInstancesStatus(_)).Times(1);
@@ -983,9 +991,9 @@ TEST_F(SMClientTest, ProcessUpdateInstances)
     startInstance.mutable_instance()->set_subject_id("subject1");
     startInstance.mutable_instance()->set_instance(0);
 
-    server->SendUpdateInstances({startInstance}, {"stop-service"});
+    server->SendRunInstancesRequest({startInstance});
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_TRUE(server->WaitRunInstancesResponse());
 
     err = client->Stop();
     ASSERT_TRUE(err.IsNone()) << "Stop failed";

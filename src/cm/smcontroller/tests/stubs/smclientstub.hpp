@@ -543,25 +543,33 @@ private:
         }
     }
 
-    void ProcessUpdateInstances(const servicemanager::v5::UpdateInstances& updateInstances)
+    void ProcessRunInstancesRequest(const servicemanager::v5::RunInstancesRequest& request)
     {
         if (!mStream) {
             return;
         }
 
-        servicemanager::v5::SMOutgoingMessages outMsg;
-        auto*                                  nodeStatus = outMsg.mutable_node_instances_status();
+        servicemanager::v5::SMOutgoingMessages responseMsg;
+        servicemanager::v5::SMOutgoingMessages statusMsg;
 
-        for (const auto& instance : updateInstances.start_instances()) {
-            auto* instanceStatus = nodeStatus->add_instances();
+        auto* response   = responseMsg.mutable_run_instances_response();
+        auto* nodeStatus = statusMsg.mutable_node_instances_status();
 
-            instanceStatus->mutable_instance()->set_item_id(instance.instance().item_id());
-            instanceStatus->mutable_instance()->set_subject_id(instance.instance().subject_id());
-            instanceStatus->mutable_instance()->set_instance(instance.instance().instance());
-            instanceStatus->set_state("activating");
+        for (const auto& instance : request.instances()) {
+            servicemanager::v5::InstanceStatus instanceStatus;
+
+            instanceStatus.mutable_instance()->CopyFrom(instance.instance());
+            instanceStatus.set_runtime_id(instance.runtime_id());
+            instanceStatus.set_manifest_digest(instance.manifest_digest());
+            instanceStatus.set_state("activating");
+
+            response->add_instances()->CopyFrom(instanceStatus);
+            nodeStatus->add_instances()->CopyFrom(instanceStatus);
         }
 
-        mStream->Write(outMsg);
+        // Reply synchronously with the initial statuses, then report the node statuses asynchronously.
+        mStream->Write(responseMsg);
+        mStream->Write(statusMsg);
     }
 
     void ProcessGetAverageMonitoring()
@@ -627,8 +635,8 @@ private:
                     ProcessInstanceCrashLogRequest(msg.instance_crash_log_request());
                 }
 
-                if (msg.has_update_instances()) {
-                    ProcessUpdateInstances(msg.update_instances());
+                if (msg.has_run_instances_request()) {
+                    ProcessRunInstancesRequest(msg.run_instances_request());
                 }
 
                 if (msg.has_get_average_monitoring()) {
