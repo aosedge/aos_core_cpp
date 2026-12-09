@@ -6,7 +6,7 @@
 
 #include <filesystem>
 #include <fstream>
-#include <regex>
+#include <sstream>
 #include <stdexcept>
 
 #include <core/common/tools/logger.hpp>
@@ -15,6 +15,7 @@
 #include <common/utils/exec.hpp>
 #include <common/utils/filesystem.hpp>
 
+#include <sm/launcher/runtimes/utils/kernelbootidprovider.hpp>
 #include <sm/launcher/runtimes/utils/utils.hpp>
 
 #include "boot.hpp"
@@ -45,6 +46,7 @@ Error BootRuntime::Init(const RuntimeConfig& config, iamclient::CurrentNodeInfoP
 
     mPartitionManager = CreatePartitionManager();
     mBootController   = CreateBootController();
+    mBootIDProvider   = CreateBootIDProvider();
 
     if (auto err = CreateRuntimeInfo(); !err.IsNone()) {
         return err;
@@ -171,15 +173,20 @@ Error BootRuntime::StartInstance(const InstanceInfo& instance, InstanceStatus& s
     mPending->mState                       = InstanceStateEnum::eActivating;
     mPending->mPartitionIndex              = GetNextPartitionIndex(mInstalled.mPartitionIndex.GetValue());
     mPending->mPreinstalled                = instance.mPreinstalled;
+    mPending->mBootID                      = mBootID;
 
+    // The update is installed only if its pending state is stored: otherwise it isn't recognized after the reboot.
     if (auto err = StoreData(cPendingInstance, *mPending); !err.IsNone()) {
         mPending->mError = AOS_ERROR_WRAP(err);
         mPending->mState = InstanceStateEnum::eFailed;
-    }
-
-    if (auto err = InstallPendingUpdate(); !err.IsNone()) {
+    } else if (err = InstallPendingUpdate(); !err.IsNone()) {
         mPending->mError = AOS_ERROR_WRAP(err);
         mPending->mState = InstanceStateEnum::eFailed;
+
+        // The failure is stored: otherwise the next start activates the partially installed partition.
+        if (err = StoreData(cPendingInstance, *mPending); !err.IsNone()) {
+            LOG_ERR() << "Can't store failed update" << Log::Field(AOS_ERROR_WRAP(err));
+        }
     }
 
     ToInstanceStatus(*mPending, status);
@@ -233,6 +240,11 @@ std::shared_ptr<BootControllerItf> BootRuntime::CreateBootController() const
     return std::make_shared<EFIBootController>();
 }
 
+std::shared_ptr<utils::BootIDProviderItf> BootRuntime::CreateBootIDProvider() const
+{
+    return std::make_shared<utils::KernelBootIDProvider>();
+}
+
 Error BootRuntime::InitBootPartitions()
 {
     if (auto err = mBootController->GetPartitionDevices(mPartitionDevices); !err.IsNone()) {
@@ -260,6 +272,11 @@ Error BootRuntime::InitBootData()
     }
 
     Tie(mMainPartition, err) = mBootController->GetMainBoot();
+    if (!err.IsNone()) {
+        return AOS_ERROR_WRAP(err);
+    }
+
+    Tie(mBootID, err) = mBootIDProvider->GetBootID();
     if (!err.IsNone()) {
         return AOS_ERROR_WRAP(err);
     }
@@ -355,6 +372,14 @@ Error BootRuntime::HandleUpdate(Array<InstanceStatus>& statuses)
         return HandleUpdateFailed(statuses.Back());
     }
 
+    // In a later boot from another partition, the update partition wasn't activated or didn't boot: the update failed.
+    if (mCurrentPartition != *mPending->mPartitionIndex && !mPending->mBootID.empty() && mPending->mBootID != mBootID) {
+        mPending->mError = AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "update partition wasn't booted"));
+        mPending->mState = InstanceStateEnum::eFailed;
+
+        return HandleUpdateFailed(statuses.Back());
+    }
+
     if (auto err = mSystemdUpdateChecker.Check(); !err.IsNone()) {
         mPending->mError = AOS_ERROR_WRAP(err);
         mPending->mState = InstanceStateEnum::eFailed;
@@ -419,8 +444,11 @@ Error BootRuntime::CompletePendingUpdate()
         }
     }
 
-    if (!std::filesystem::remove(GetPath(cPendingInstance))) {
-        err = AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "can't remove pending instance info"));
+    // If the installed state isn't stored, the pending state is kept: the update is completed again on next start.
+    if (err.IsNone()) {
+        if (auto removeErr = common::utils::RemoveFileDurable(GetPath(cPendingInstance)); !removeErr.IsNone()) {
+            err = AOS_ERROR_WRAP(removeErr);
+        }
     }
 
     if (auto syncErr = SyncPartition(*mInstalled.mPartitionIndex, *mPending->mPartitionIndex);
@@ -441,10 +469,8 @@ RetWithError<std::string> BootRuntime::GetPartitionVersion(size_t partitionIndex
     LOG_DBG() << "Mount partition" << Log::Field("partition", partition.c_str())
               << Log::Field("mountDst", mountDst.c_str());
 
-    std::string version;
-
     if (auto err = fs::MakeDirAll(mountDst.c_str()); !err.IsNone()) {
-        return {version, AOS_ERROR_WRAP(err)};
+        return {{}, AOS_ERROR_WRAP(err)};
     }
 
     auto cleanup = DeferRelease(&mountDst, [](const auto* path) { (void)fs::RemoveAll(path->c_str()); });
@@ -452,11 +478,11 @@ RetWithError<std::string> BootRuntime::GetPartitionVersion(size_t partitionIndex
     PartInfo partInfo;
 
     if (auto err = mPartitionManager->GetPartInfo(partition, partInfo); !err.IsNone()) {
-        return {version, AOS_ERROR_WRAP(err)};
+        return {{}, AOS_ERROR_WRAP(err)};
     }
 
     if (auto err = mPartitionManager->Mount(partInfo, mountDst.c_str(), MS_RDONLY); !err.IsNone()) {
-        return {version, AOS_ERROR_WRAP(err)};
+        return {{}, AOS_ERROR_WRAP(err)};
     }
 
     auto umount = DeferRelease(&mountDst, [this](const auto* path) {
@@ -469,26 +495,14 @@ RetWithError<std::string> BootRuntime::GetPartitionVersion(size_t partitionIndex
 
     LOG_DBG() << "Read version file" << Log::Field("path", versionFilePath.c_str());
 
-    std::ifstream versionFile(versionFilePath);
-    if (!versionFile.is_open()) {
-        return {version, AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "can't open version file"))};
+    auto [version, err] = utils::GetCurrentVersion(versionFilePath.string());
+    if (!err.IsNone()) {
+        return {{}, AOS_ERROR_WRAP(err)};
     }
 
-    std::string line;
+    LOG_DBG() << "Partition version" << Log::Field("version", version);
 
-    (void)std::getline(versionFile, line);
-
-    LOG_DBG() << "Version file content" << Log::Field("line", line.c_str());
-
-    std::regex versionRegex(R"(VERSION\s*=\s*\"(.+)\")");
-
-    if (std::smatch match; std::regex_search(line, match, versionRegex) && match.size() == 2) {
-        version = match[1];
-    } else {
-        return {version, AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "invalid version file format"))};
-    }
-
-    return version;
+    return std::string(version.CStr());
 }
 
 void BootRuntime::ToInstanceStatus(const BootData& data, InstanceStatus& status) const
@@ -623,12 +637,9 @@ Error BootRuntime::StoreData(const std::string_view filename, const BootData& da
               << Log::Field("digest", data.mManifestDigest) << Log::Field("state", data.mState)
               << Log::Field("path", path.c_str());
 
-    std::ofstream file(path);
-    if (!file.is_open()) {
-        return AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "can't open file"));
-    }
-
     auto json = Poco::makeShared<Poco::JSON::Object>(Poco::JSON_PRESERVE_KEY_ORDER);
+
+    std::ostringstream content;
 
     try {
         (void)json->set("itemId", data.mItemID.CStr());
@@ -644,9 +655,17 @@ Error BootRuntime::StoreData(const std::string_view filename, const BootData& da
             (void)json->set("partitionIndex", data.mPartitionIndex.GetValue());
         }
 
-        json->stringify(file);
+        if (!data.mBootID.empty()) {
+            (void)json->set("bootId", data.mBootID);
+        }
+
+        json->stringify(content);
     } catch (const std::exception& e) {
         return AOS_ERROR_WRAP(common::utils::ToAosError(e));
+    }
+
+    if (auto err = common::utils::WriteFileDurable(path, content.str()); !err.IsNone()) {
+        return AOS_ERROR_WRAP(err);
     }
 
     return ErrorEnum::eNone;
@@ -688,6 +707,10 @@ Error BootRuntime::LoadData(const std::string_view filename, BootData& data) con
 
         if (object.Has("partitionIndex")) {
             data.mPartitionIndex.SetValue(object.GetValue<size_t>("partitionIndex"));
+        }
+
+        if (object.Has("bootId")) {
+            data.mBootID = object.GetValue<std::string>("bootId");
         }
 
         data.mPreinstalled = object.GetValue<bool>("preinstalled");
