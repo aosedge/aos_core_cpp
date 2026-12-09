@@ -524,7 +524,7 @@ TEST_F(SMControllerTest, ReleaseNodeNetwork)
     EXPECT_TRUE(err.IsNone()) << err.Message();
 }
 
-TEST_F(SMControllerTest, UpdateInstances)
+TEST_F(SMControllerTest, RunInstances)
 {
     // 1) Start client
     SMClientStub client;
@@ -541,31 +541,35 @@ TEST_F(SMControllerTest, UpdateInstances)
 
     ASSERT_TRUE(mSMInfoReceiver.HasSMInfo(cMainNodeID));
 
-    // 3) Update instances
-    StaticArray<InstanceInfo, 2> stopInstances;
-    InstanceInfo                 stopInstance1;
+    // 3) Run instances
+    StaticArray<InstanceInfo, 2> instances;
+    InstanceInfo                 instance1;
 
-    static_cast<InstanceIdent&>(stopInstance1) = CreateInstanceIdent("service1", "subject1", 0);
-    stopInstances.PushBack(stopInstance1);
+    static_cast<InstanceIdent&>(instance1) = CreateInstanceIdent("service2", "subject2", 1);
 
-    StaticArray<InstanceInfo, 2> startInstances;
-    InstanceInfo                 startInstance1;
+    instance1.mRuntimeID      = "runc";
+    instance1.mManifestDigest = "image2";
+    instances.PushBack(instance1);
 
-    static_cast<InstanceIdent&>(startInstance1) = CreateInstanceIdent("service2", "subject2", 1);
+    StaticArray<InstanceStatus, 2> statuses;
 
-    startInstance1.mManifestDigest = "image2";
-    startInstances.PushBack(startInstance1);
+    // run OK: initial statuses are returned synchronously
+    err = mSMController.RunInstances(cMainNodeID, instances, statuses);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
 
-    // update OK
-    err = mSMController.UpdateInstances(cMainNodeID, stopInstances, startInstances);
+    ASSERT_EQ(statuses.Size(), 1);
+    EXPECT_EQ(static_cast<const InstanceIdent&>(statuses[0]), static_cast<const InstanceIdent&>(instance1));
+    EXPECT_EQ(statuses[0].mNodeID, cMainNodeID);
+    EXPECT_EQ(statuses[0].mRuntimeID, instance1.mRuntimeID);
+    EXPECT_EQ(statuses[0].mManifestDigest, instance1.mManifestDigest);
+    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eActivating);
+
+    // Wait for instance status
+    err = mInstanceStatusReceiver.WaitInstanceStatus(cMainNodeID, instance1);
     EXPECT_TRUE(err.IsNone()) << err.Message();
 
-    // Wait for start instance status
-    err = mInstanceStatusReceiver.WaitInstanceStatus(cMainNodeID, startInstance1);
-    EXPECT_TRUE(err.IsNone()) << err.Message();
-
-    // update Not Found
-    err = mSMController.UpdateInstances(cSecondaryNodeID, stopInstances, startInstances);
+    // run Not Found
+    err = mSMController.RunInstances(cSecondaryNodeID, instances, statuses);
     EXPECT_FALSE(err.IsNone()) << err.Message();
 
     // 4) Stop client

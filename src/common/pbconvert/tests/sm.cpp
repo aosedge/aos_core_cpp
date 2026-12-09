@@ -547,18 +547,8 @@ TEST_F(PBConvertSMTest, ConvertInstanceAlertFromProto)
     EXPECT_EQ(alert.mMessage, String("instance crashed"));
 }
 
-TEST_F(PBConvertSMTest, ConvertUpdateInstancesToProto)
+TEST_F(PBConvertSMTest, ConvertRunInstancesRequestToProto)
 {
-    StaticArray<InstanceInfo, 2> stopInstances;
-    StaticArray<InstanceInfo, 2> startInstances;
-
-    InstanceInfo stop1;
-
-    stop1.mItemID    = "old-service";
-    stop1.mSubjectID = "user1";
-    stop1.mInstance  = 0;
-    stopInstances.PushBack(stop1);
-
     InstanceInfo start1;
 
     start1.mItemID      = "new-service";
@@ -596,60 +586,124 @@ TEST_F(PBConvertSMTest, ConvertUpdateInstancesToProto)
     monitoringParams.mAlertRules->mUpload.EmplaceValue(AlertRulePoints {10 * Time::cSeconds, 2000, 3000});
     start1.mMonitoringParams.SetValue(monitoringParams);
 
-    startInstances.PushBack(start1);
+    StaticArray<InstanceInfo, 2> instances;
 
-    servicemanager::v5::UpdateInstances result;
+    instances.PushBack(start1);
 
-    auto err = ConvertToProto(stopInstances, startInstances, result);
+    servicemanager::v5::RunInstancesRequest result;
+
+    auto err = ConvertToProto(instances, result);
     ASSERT_TRUE(err.IsNone()) << err.Message();
 
-    ASSERT_EQ(result.stop_instances_size(), 1);
-    EXPECT_EQ(result.stop_instances(0).item_id(), "old-service");
-    EXPECT_EQ(result.stop_instances(0).subject_id(), "user1");
-    EXPECT_EQ(result.stop_instances(0).instance(), 0);
+    ASSERT_EQ(result.instances_size(), 1);
+    EXPECT_EQ(result.instances(0).instance().item_id(), "new-service");
+    EXPECT_EQ(result.instances(0).instance().version(), "2.0.0");
+    EXPECT_EQ(result.instances(0).instance().subject_id(), "user1");
+    EXPECT_EQ(result.instances(0).instance().instance(), 0);
+    EXPECT_EQ(result.instances(0).owner_id(), "owner1");
+    EXPECT_EQ(result.instances(0).runtime_id(), "runc");
+    EXPECT_EQ(result.instances(0).uid(), 1000);
 
-    ASSERT_EQ(result.start_instances_size(), 1);
-    EXPECT_EQ(result.start_instances(0).instance().item_id(), "new-service");
-    EXPECT_EQ(result.start_instances(0).instance().version(), "2.0.0");
-    EXPECT_EQ(result.start_instances(0).instance().subject_id(), "user1");
-    EXPECT_EQ(result.start_instances(0).instance().instance(), 0);
-    EXPECT_EQ(result.start_instances(0).owner_id(), "owner1");
-    EXPECT_EQ(result.start_instances(0).runtime_id(), "runc");
-    EXPECT_EQ(result.start_instances(0).uid(), 1000);
+    ASSERT_EQ(result.instances(0).env_vars_size(), 2);
+    EXPECT_EQ(result.instances(0).env_vars(0).name(), "ENV_VAR1");
+    EXPECT_EQ(result.instances(0).env_vars(0).value(), "value1");
+    EXPECT_EQ(result.instances(0).env_vars(1).name(), "ENV_VAR2");
+    EXPECT_EQ(result.instances(0).env_vars(1).value(), "value2");
 
-    ASSERT_EQ(result.start_instances(0).env_vars_size(), 2);
-    EXPECT_EQ(result.start_instances(0).env_vars(0).name(), "ENV_VAR1");
-    EXPECT_EQ(result.start_instances(0).env_vars(0).value(), "value1");
-    EXPECT_EQ(result.start_instances(0).env_vars(1).name(), "ENV_VAR2");
-    EXPECT_EQ(result.start_instances(0).env_vars(1).value(), "value2");
+    ASSERT_TRUE(result.instances(0).has_monitoring_parameters());
+    ASSERT_TRUE(result.instances(0).monitoring_parameters().has_alert_rules());
+    ASSERT_TRUE(result.instances(0).monitoring_parameters().alert_rules().has_ram());
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().ram().duration().seconds(), 120);
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().ram().min_threshold(), 80.0);
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().ram().max_threshold(), 95.0);
+    ASSERT_TRUE(result.instances(0).monitoring_parameters().alert_rules().has_cpu());
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().cpu().duration().seconds(), 20);
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().cpu().min_threshold(), 80.0);
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().cpu().max_threshold(), 95.0);
+    ASSERT_TRUE(result.instances(0).monitoring_parameters().alert_rules().has_download());
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().download().duration().seconds(), 180);
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().download().min_threshold(), 1000);
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().download().max_threshold(), 2000);
+    ASSERT_TRUE(result.instances(0).monitoring_parameters().alert_rules().has_upload());
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().upload().duration().seconds(), 10);
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().upload().min_threshold(), 2000);
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().upload().max_threshold(), 3000);
+    ASSERT_EQ(result.instances(0).monitoring_parameters().alert_rules().partitions_size(), 2);
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().partitions(0).name(), "part1");
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().partitions(0).duration().seconds(), 300);
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().partitions(0).min_threshold(), 70.0);
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().partitions(0).max_threshold(), 90.0);
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().partitions(1).name(), "part2");
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().partitions(1).duration().seconds(), 300);
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().partitions(1).min_threshold(), 70.0);
+    EXPECT_EQ(result.instances(0).monitoring_parameters().alert_rules().partitions(1).max_threshold(), 90.0);
+}
 
-    ASSERT_TRUE(result.start_instances(0).has_monitoring_parameters());
-    ASSERT_TRUE(result.start_instances(0).monitoring_parameters().has_alert_rules());
-    ASSERT_TRUE(result.start_instances(0).monitoring_parameters().alert_rules().has_ram());
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().ram().duration().seconds(), 120);
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().ram().min_threshold(), 80.0);
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().ram().max_threshold(), 95.0);
-    ASSERT_TRUE(result.start_instances(0).monitoring_parameters().alert_rules().has_cpu());
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().cpu().duration().seconds(), 20);
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().cpu().min_threshold(), 80.0);
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().cpu().max_threshold(), 95.0);
-    ASSERT_TRUE(result.start_instances(0).monitoring_parameters().alert_rules().has_download());
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().download().duration().seconds(), 180);
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().download().min_threshold(), 1000);
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().download().max_threshold(), 2000);
-    ASSERT_TRUE(result.start_instances(0).monitoring_parameters().alert_rules().has_upload());
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().upload().duration().seconds(), 10);
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().upload().min_threshold(), 2000);
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().upload().max_threshold(), 3000);
-    ASSERT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().partitions_size(), 2);
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().partitions(0).name(), "part1");
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().partitions(0).duration().seconds(), 300);
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().partitions(0).min_threshold(), 70.0);
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().partitions(0).max_threshold(), 90.0);
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().partitions(1).name(), "part2");
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().partitions(1).duration().seconds(), 300);
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().partitions(1).min_threshold(), 70.0);
-    EXPECT_EQ(result.start_instances(0).monitoring_parameters().alert_rules().partitions(1).max_threshold(), 90.0);
+TEST_F(PBConvertSMTest, ConvertRunInstancesRequestRoundTrip)
+{
+    StaticArray<InstanceInfo, 2> instances;
+
+    for (const auto& itemID : {"service1", "service2"}) {
+        InstanceInfo info;
+
+        info.mItemID         = itemID;
+        info.mVersion        = "1.0.0";
+        info.mSubjectID      = "user1";
+        info.mRuntimeID      = "runc";
+        info.mManifestDigest = "sha256:manifest";
+        info.mUID            = 1000;
+        info.mPriority       = 50;
+
+        instances.PushBack(info);
+    }
+
+    servicemanager::v5::RunInstancesRequest request;
+
+    ASSERT_TRUE(ConvertToProto(instances, request).IsNone());
+    ASSERT_EQ(request.instances_size(), 2);
+
+    StaticArray<InstanceInfo, 2> result;
+
+    ASSERT_TRUE(ConvertFromProto(request, result).IsNone());
+    EXPECT_EQ(result, instances);
+
+    StaticArray<InstanceInfo, 1> small;
+
+    EXPECT_TRUE(ConvertFromProto(request, small).Is(ErrorEnum::eNoMemory));
+}
+
+TEST_F(PBConvertSMTest, ConvertRunInstancesResponseRoundTrip)
+{
+    StaticArray<InstanceStatus, 2> statuses;
+
+    InstanceStatus status1;
+
+    status1.mItemID         = "service1";
+    status1.mVersion        = "1.0.0";
+    status1.mSubjectID      = "user1";
+    status1.mNodeID         = "node1";
+    status1.mRuntimeID      = "runc";
+    status1.mManifestDigest = "sha256:manifest";
+    status1.mState          = InstanceStateEnum::eActive;
+    statuses.PushBack(status1);
+
+    InstanceStatus status2 = status1;
+
+    status2.mItemID     = "component1";
+    status2.mType       = UpdateItemTypeEnum::eComponent;
+    status2.mPersistent = true;
+    status2.mState      = InstanceStateEnum::eActivating;
+    statuses.PushBack(status2);
+
+    servicemanager::v5::RunInstancesResponse response;
+
+    ConvertToProto(statuses, response);
+    ASSERT_EQ(response.instances_size(), 2);
+
+    StaticArray<InstanceStatus, 2> result;
+
+    ASSERT_TRUE(ConvertFromProto(response, "node1", result).IsNone());
+    EXPECT_EQ(result, statuses);
 }
 
 TEST_F(PBConvertSMTest, ConvertSMInfoFromProto)

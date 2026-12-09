@@ -142,14 +142,13 @@ public:
     Error RequestLog(const aos::RequestLog& log);
 
     /**
-     * Updates instances.
+     * Runs the desired set of instances on the node and waits for the initial instances statuses.
      *
-     * @param stopInstances instances to stop.
-     * @param startInstances instances to start.
+     * @param instances desired instances.
+     * @param[out] statuses initial instances statuses.
      * @return Error code.
      */
-    Error UpdateInstances(
-        const Array<aos::InstanceInfo>& stopInstances, const Array<aos::InstanceInfo>& startInstances);
+    Error RunInstances(const Array<aos::InstanceInfo>& instances, Array<InstanceStatus>& statuses);
 
     /**
      * Gets average monitoring data.

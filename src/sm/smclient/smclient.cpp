@@ -638,8 +638,8 @@ void SMClient::HandleIncomingMessages()
             err = ProcessSetNodeConfig(incomingMsg.set_node_config());
             break;
 
-        case smproto::SMIncomingMessages::kUpdateInstances:
-            err = ProcessUpdateInstances(incomingMsg.update_instances());
+        case smproto::SMIncomingMessages::kRunInstancesRequest:
+            err = ProcessRunInstancesRequest(incomingMsg.run_instances_request());
             break;
 
         case smproto::SMIncomingMessages::kSystemLogRequest:
@@ -763,20 +763,29 @@ Error SMClient::ProcessSetNodeConfig(const smproto::SetNodeConfig& setConfig)
     return ErrorEnum::eNone;
 }
 
-Error SMClient::ProcessUpdateInstances(const smproto::UpdateInstances& updateInstances)
+Error SMClient::ProcessRunInstancesRequest(const smproto::RunInstancesRequest& request)
 {
-    LOG_DBG() << "Process update instances";
+    LOG_DBG() << "Process run instances request" << Log::Field("numInstances", request.instances_size());
 
-    auto stopInstances  = std::make_unique<StaticArray<InstanceIdent, cMaxNumInstances>>();
-    auto startInstances = std::make_unique<InstanceInfoArray>();
+    auto instances = std::make_unique<InstanceInfoArray>();
+    auto statuses  = std::make_unique<InstanceStatusArray>();
 
-    if (auto err = common::pbconvert::ConvertFromProto(updateInstances, *stopInstances, *startInstances);
-        !err.IsNone()) {
+    if (auto err = common::pbconvert::ConvertFromProto(request, *instances); !err.IsNone()) {
         return AOS_ERROR_WRAP(err);
     }
 
-    if (auto err = mLauncher->UpdateInstances(*stopInstances, *startInstances); !err.IsNone()) {
+    if (auto err = mLauncher->RunInstances(*instances, *statuses); !err.IsNone()) {
         return AOS_ERROR_WRAP(err);
+    }
+
+    smproto::SMOutgoingMessages outgoingMsg;
+
+    common::pbconvert::ConvertToProto(*statuses, *outgoingMsg.mutable_run_instances_response());
+
+    std::lock_guard lock {mMutex};
+
+    if (!mStream->Write(outgoingMsg)) {
+        return Error(ErrorEnum::eFailed, "failed to send run instances response");
     }
 
     return ErrorEnum::eNone;
