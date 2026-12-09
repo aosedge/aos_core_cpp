@@ -89,6 +89,12 @@ public:
                 OnNodeConfigStatus(msg.node_config_status());
                 mNodeConfigStatusReceived = true;
                 mCV.notify_all();
+            } else if (msg.has_run_instances_response()) {
+                std::lock_guard lock {mLock};
+
+                OnRunInstancesResponse(msg.run_instances_response());
+                mRunInstancesResponseReceived = true;
+                mCV.notify_all();
             } else if (msg.has_average_monitoring()) {
                 std::lock_guard lock {mLock};
 
@@ -229,6 +235,7 @@ public:
     MOCK_METHOD(void, OnInstantMonitoring, (const smproto::InstantMonitoring&));
     MOCK_METHOD(void, OnAlert, (const smproto::Alert&));
     MOCK_METHOD(void, OnNodeConfigStatus, (const smproto::NodeConfigStatus&));
+    MOCK_METHOD(void, OnRunInstancesResponse, (const smproto::RunInstancesResponse&));
     MOCK_METHOD(void, OnAverageMonitoring, (const smproto::AverageMonitoring&));
     MOCK_METHOD(void, OnLogData, (const smproto::LogData&));
 
@@ -257,19 +264,13 @@ public:
         mStream->Write(msg);
     }
 
-    void SendUpdateInstances(
-        const std::vector<smproto::InstanceInfo>& startInstances, const std::vector<std::string>& stopServiceIds)
+    void SendRunInstancesRequest(const std::vector<smproto::InstanceInfo>& instances)
     {
         smproto::SMIncomingMessages msg;
-        auto*                       updateInstances = msg.mutable_update_instances();
+        auto*                       request = msg.mutable_run_instances_request();
 
-        for (const auto& instance : startInstances) {
-            *updateInstances->add_start_instances() = instance;
-        }
-
-        for (const auto& serviceId : stopServiceIds) {
-            auto* ident = updateInstances->add_stop_instances();
-            ident->set_item_id(serviceId);
+        for (const auto& instance : instances) {
+            *request->add_instances() = instance;
         }
 
         mStream->Write(msg);
@@ -371,6 +372,16 @@ public:
         mNodeConfigStatusReceived = false;
     }
 
+    bool WaitRunInstancesResponse(const std::chrono::seconds& timeout = std::chrono::seconds(4))
+    {
+        std::unique_lock lock {mLock};
+
+        auto received                 = mCV.wait_for(lock, timeout, [this] { return mRunInstancesResponseReceived; });
+        mRunInstancesResponseReceived = false;
+
+        return received;
+    }
+
     void WaitAverageMonitoring(const std::chrono::seconds& timeout = std::chrono::seconds(4))
     {
         std::unique_lock lock {mLock};
@@ -415,6 +426,7 @@ private:
     bool                          mInstantMonitoringReceived {};
     bool                          mAlertReceived {};
     bool                          mNodeConfigStatusReceived {};
+    bool                          mRunInstancesResponseReceived {};
     bool                          mAverageMonitoringReceived {};
     bool                          mLogDataReceived {};
     std::unique_ptr<grpc::Server> mServer;
