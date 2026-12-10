@@ -94,9 +94,9 @@ file(
     APPEND "${OPENSSL_CONF}"
     "\n[legacy_sect]\n"
     "activate = 1\n"
-    "module = ${openssl_LIB_DIRS_DEBUG}/ossl-modules/legacy.so\n"
+    "module = ${openssl_LIB_DIRS_${AOS_CONAN_CONFIG}}/ossl-modules/legacy.so\n"
     "\n[pkcs11_sect]\n"
-    "module = ${pkcs11provider_PACKAGE_FOLDER_DEBUG}/pkcs11.so\n"
+    "module = ${pkcs11provider_PACKAGE_FOLDER_${AOS_CONAN_CONFIG}}/pkcs11.so\n"
     "pkcs11-module-path = ${SOFTHSM2_LIB}\n"
     "activate = 1\n"
 )
