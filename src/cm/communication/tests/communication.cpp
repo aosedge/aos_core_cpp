@@ -1209,13 +1209,15 @@ TEST_F(CMCommunicationTest, MessageEnqueuedBeforeStartHasSystemID)
         = std::regex(R"(^\{"header":\{"version":7,"systemId":"test_system_id","createdAt":"[^"]+",)"
                      R"("txn":"fb6e8461-2601-4f9a-8957-7ab4e52f304c"\},)"
                      R"("data":\{"messageType":"stateRequest","item":\{"id":""\},)"
-                     R"("subject":\{"id":""\},"instance":0,"default":false\}\}$)");
+                     R"("subject":\{"id":""\},"instance":0,"version":"1.0.0","default":false\}\}$)");
 
     InitAndSubscribe();
 
     mUUIDProvider.SetUUID("fb6e8461-2601-4f9a-8957-7ab4e52f304c");
 
     auto request = std::make_unique<StateRequest>();
+
+    request->mVersion = "1.0.0";
 
     // Message is enqueued before Start(), i.e. before the system ID is received from IAM.
     auto err = mCommunication.SendStateRequest(*request);
@@ -1238,13 +1240,15 @@ TEST_F(CMCommunicationTest, MessageHeaderIsRebuiltOnRetry)
         = std::regex(R"re(^\{"header":\{"version":7,"systemId":"test_system_id","createdAt":"([^"]+)",)re"
                      R"("txn":"fb6e8461-2601-4f9a-8957-7ab4e52f304c"\},)"
                      R"("data":\{"messageType":"stateRequest","item":\{"id":""\},)"
-                     R"("subject":\{"id":""\},"instance":0,"default":false\}\}$)");
+                     R"("subject":\{"id":""\},"instance":0,"version":"1.0.0","default":false\}\}$)");
 
     SubscribeAndWaitConnected();
 
     mUUIDProvider.SetUUID("fb6e8461-2601-4f9a-8957-7ab4e52f304c");
 
     auto request = std::make_unique<StateRequest>();
+
+    request->mVersion = "1.0.0";
 
     auto err = mCommunication.SendStateRequest(*request);
     EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
