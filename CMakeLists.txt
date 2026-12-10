@@ -85,10 +85,8 @@ set(AOS_STACK_USAGE 8192)
 get_filename_component(AOS_CORE_LIB_DIR ${AOS_CORE_DIR}/aos_core_lib_cpp REALPATH BASE_DIR "${CMAKE_BINARY_DIR}")
 get_filename_component(AOS_CORE_API_DIR ${AOS_CORE_DIR}/aos_core_api REALPATH BASE_DIR "${CMAKE_BINARY_DIR}")
 
-if(WITH_AOS_INSTALL)
-    # Used to pick the right conan-generated <pkg>_PACKAGE_FOLDER_<CONFIG> variable when installing conan runtime deps.
-    string(TOUPPER "${CMAKE_BUILD_TYPE}" AOS_CONAN_CONFIG)
-endif()
+# Used to pick the right conan-generated <pkg>_<VAR>_<CONFIG> variables for the current build type.
+string(TOUPPER "${CMAKE_BUILD_TYPE}" AOS_CONAN_CONFIG)
 
 # ######################################################################################################################
 # Compiler flags
