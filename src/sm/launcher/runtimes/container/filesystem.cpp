@@ -396,12 +396,13 @@ RetWithError<gid_t> FileSystem::GetGIDByName(const std::string& groupName)
         ret = getgrnam_r(groupName.c_str(), &entry, buffer.data(), buffer.size(), &result);
     }
 
-    if (ret != 0) {
-        return {0, Error(ret, "can't get group by name")};
+    // Some NSS modules (e.g. sss) report a missing group with an error code instead of 0, see getgrnam_r(3).
+    if (result == nullptr && (ret == 0 || ret == ENOENT || ret == ESRCH || ret == EBADF || ret == EPERM)) {
+        return {0, Error(ErrorEnum::eNotFound, "can't get group by name")};
     }
 
-    if (result == nullptr) {
-        return {0, Error(ErrorEnum::eNotFound, "can't get group by name")};
+    if (ret != 0) {
+        return {0, Error(ret, "can't get group by name")};
     }
 
     return result->gr_gid;
