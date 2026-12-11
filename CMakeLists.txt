@@ -111,7 +111,7 @@ include(cmake/AosCoreRelease.cmake)
 if(NOT EXISTS ${AOS_CORE_LIB_DIR})
     FetchContent_Populate(
         aos_core_lib_cpp
-        GIT_REPOSITORY https://github.com/aosedge/aos_core_lib_cpp.git
+        GIT_REPOSITORY https://github.com/mlohvynenko/aos_core_lib_cpp.git
         GIT_TAG ${AOS_CORE_LIB_CPP_GIT_TAG}
         SOURCE_DIR ${AOS_CORE_LIB_DIR}
     )
@@ -120,7 +120,7 @@ endif()
 if(NOT EXISTS ${AOS_CORE_API_DIR})
     FetchContent_Populate(
         aos_core_api
-        GIT_REPOSITORY https://github.com/aosedge/aos_core_api.git
+        GIT_REPOSITORY https://github.com/mlohvynenko/aos_core_api.git
         GIT_TAG ${AOS_CORE_API_GIT_TAG}
         SOURCE_DIR ${AOS_CORE_API_DIR}
     )

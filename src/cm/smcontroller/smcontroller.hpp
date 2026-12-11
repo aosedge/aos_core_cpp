@@ -140,15 +140,15 @@ public:
     //
 
     /**
-     * Updates instances on specified node.
+     * Runs the desired set of instances on specified node.
      *
      * @param nodeID Node ID.
-     * @param stopInstances Instance list to stop.
-     * @param startInstances Instance list to start.
+     * @param instances desired node instances.
+     * @param[out] statuses initial instances statuses.
      * @return Error.
      */
-    Error UpdateInstances(const String& nodeID, const Array<aos::InstanceInfo>& stopInstances,
-        const Array<aos::InstanceInfo>& startInstances) override;
+    Error RunInstances(
+        const String& nodeID, const Array<aos::InstanceInfo>& instances, Array<InstanceStatus>& statuses) override;
 
     //
     // MonitoringProviderItf interface methods

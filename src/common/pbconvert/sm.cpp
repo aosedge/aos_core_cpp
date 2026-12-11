@@ -805,16 +805,10 @@ Error ConvertFromProto(const servicemanager::v5::LogData& grpcLogData, const Str
     return ErrorEnum::eNone;
 }
 
-Error ConvertToProto(const Array<aos::InstanceInfo>& stopInstances, const Array<aos::InstanceInfo>& startInstances,
-    servicemanager::v5::UpdateInstances& result)
+Error ConvertToProto(const Array<aos::InstanceInfo>& instances, servicemanager::v5::RunInstancesRequest& result)
 {
-    for (const auto& instance : stopInstances) {
-        *result.add_stop_instances() = ConvertToProto(static_cast<const InstanceIdent&>(instance));
-    }
-
-    for (const auto& instance : startInstances) {
-        auto* grpcInstance = result.add_start_instances();
-        if (auto err = ConvertToProto(instance, *grpcInstance); !err.IsNone()) {
+    for (const auto& instance : instances) {
+        if (auto err = ConvertToProto(instance, *result.add_instances()); !err.IsNone()) {
             return err;
         }
     }
@@ -822,21 +816,37 @@ Error ConvertToProto(const Array<aos::InstanceInfo>& stopInstances, const Array<
     return ErrorEnum::eNone;
 }
 
-Error ConvertFromProto(const servicemanager::v5::UpdateInstances& src, Array<InstanceIdent>& stopInstances,
-    Array<InstanceInfo>& startInstances)
+Error ConvertFromProto(const servicemanager::v5::RunInstancesRequest& src, Array<InstanceInfo>& instances)
 {
-    for (const auto& instance : src.stop_instances()) {
-        if (auto err = stopInstances.EmplaceBack(ConvertToAos(instance)); !err.IsNone()) {
+    for (const auto& instance : src.instances()) {
+        if (auto err = instances.EmplaceBack(); !err.IsNone()) {
             return AOS_ERROR_WRAP(err);
+        }
+
+        if (auto err = ConvertFromProto(instance, instances.Back()); !err.IsNone()) {
+            return err;
         }
     }
 
-    for (const auto& instance : src.start_instances()) {
-        if (auto err = startInstances.EmplaceBack(); !err.IsNone()) {
+    return ErrorEnum::eNone;
+}
+
+void ConvertToProto(const Array<InstanceStatus>& statuses, servicemanager::v5::RunInstancesResponse& result)
+{
+    for (const auto& status : statuses) {
+        ConvertToProto(status, *result.add_instances());
+    }
+}
+
+Error ConvertFromProto(
+    const servicemanager::v5::RunInstancesResponse& src, const String& nodeID, Array<InstanceStatus>& statuses)
+{
+    for (const auto& status : src.instances()) {
+        if (auto err = statuses.EmplaceBack(); !err.IsNone()) {
             return AOS_ERROR_WRAP(err);
         }
 
-        if (auto err = ConvertFromProto(instance, startInstances.Back()); !err.IsNone()) {
+        if (auto err = ConvertFromProto(status, nodeID, statuses.Back()); !err.IsNone()) {
             return err;
         }
     }
