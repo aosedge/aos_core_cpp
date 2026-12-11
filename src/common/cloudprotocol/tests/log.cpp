@@ -51,7 +51,8 @@ TEST_F(CloudProtocolLog, RequestLog)
             "subject": {
                 "id": "subjectID"
             },
-            "instance": 1
+            "instance": 1,
+            "version": "1.0.0"
         }
     })";
 
@@ -77,6 +78,7 @@ TEST_F(CloudProtocolLog, RequestLog)
     EXPECT_STREQ(requestLog->mFilter.mItemID->CStr(), "itemID");
     EXPECT_STREQ(requestLog->mFilter.mSubjectID->CStr(), "subjectID");
     EXPECT_EQ(requestLog->mFilter.mInstance.GetValue(), 1);
+    EXPECT_STREQ(requestLog->mFilter.mVersion->CStr(), "1.0.0");
 }
 
 TEST_F(CloudProtocolLog, PushLog)
