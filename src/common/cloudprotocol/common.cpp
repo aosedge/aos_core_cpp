@@ -172,6 +172,13 @@ Error FromJSON(const common::utils::CaseInsensitiveObjectWrapper& json, Instance
         if (json.Has("instance")) {
             instanceFilter.mInstance.SetValue(json.GetValue<uint64_t>("instance", 0));
         }
+
+        if (json.Has("version")) {
+            instanceFilter.mVersion.EmplaceValue();
+
+            auto err = instanceFilter.mVersion->Assign(json.GetValue<std::string>("version").c_str());
+            AOS_ERROR_CHECK_AND_THROW(err, "can't parse version");
+        }
     } catch (const std::exception& e) {
         return common::utils::ToAosError(e);
     }
