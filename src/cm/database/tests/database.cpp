@@ -965,7 +965,7 @@ TEST_F(CMDatabaseTest, StoreGetDesiredStatus)
     // Nodes
     setDesiredStatus->mNodes.EmplaceBack();
     setDesiredStatus->mNodes.Back().mNodeID = "node1";
-    setDesiredStatus->mNodes.Back().mState  = DesiredNodeStateEnum::eProvisioned;
+    setDesiredStatus->mNodes.Back().mState  = DesiredNodeStateEnum::eAttached;
     setDesiredStatus->mNodes.EmplaceBack();
     setDesiredStatus->mNodes.Back().mNodeID = "node2";
     setDesiredStatus->mNodes.Back().mState  = DesiredNodeStateEnum::ePaused;

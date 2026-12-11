@@ -14,7 +14,6 @@
 #include <Poco/Net/SSLManager.h>
 
 #include <core/common/tools/logger.hpp>
-#include <core/iam/provisionmanager/itf/provisionmanager.hpp>
 
 #include <common/cloudprotocol/alerts.hpp>
 #include <common/cloudprotocol/blobs.hpp>
@@ -43,10 +42,9 @@ namespace {
  * Types
  **********************************************************************************************************************/
 
-using ReceivedMessageVariant
-    = std::variant<common::cloudprotocol::Ack, common::cloudprotocol::Nack, BlobURLsInfo, DesiredStatus,
-        DesiredUnitRootCertificates, RequestLog, StateAcceptance, UpdateState, RenewCertsNotification, IssuedUnitCerts,
-        OverrideEnvVarsRequest, StartProvisioningRequest, FinishProvisioningRequest, DeprovisioningRequest>;
+using ReceivedMessageVariant = std::variant<common::cloudprotocol::Ack, common::cloudprotocol::Nack, BlobURLsInfo,
+    DesiredStatus, DesiredUnitRootCertificates, RequestLog, StateAcceptance, UpdateState, RenewCertsNotification,
+    IssuedUnitCerts, OverrideEnvVarsRequest, DeprovisioningRequest>;
 
 /***********************************************************************************************************************
  * Statics
@@ -155,20 +153,6 @@ std::unique_ptr<ReceivedMessageVariant> ParseMessage(const common::utils::CaseIn
         return result;
     }
 
-    case common::cloudprotocol::MessageTypeEnum::eStartProvisioningRequest: {
-        err = common::cloudprotocol::FromJSON(json, result->emplace<StartProvisioningRequest>());
-        AOS_ERROR_CHECK_AND_THROW(err);
-
-        return result;
-    }
-
-    case common::cloudprotocol::MessageTypeEnum::eFinishProvisioningRequest: {
-        err = common::cloudprotocol::FromJSON(json, result->emplace<FinishProvisioningRequest>());
-        AOS_ERROR_CHECK_AND_THROW(err);
-
-        return result;
-    }
-
     case common::cloudprotocol::MessageTypeEnum::eDeprovisioningRequest: {
         err = common::cloudprotocol::FromJSON(json, result->emplace<DeprovisioningRequest>());
         AOS_ERROR_CHECK_AND_THROW(err);
@@ -257,6 +241,12 @@ Error Communication::Start()
         mMainNodeID = nodeInfo->mNodeID;
         mIsRunning  = true;
 
+        mCloudConnectionEnabled = !mSystemInfo.mSystemID.IsEmpty();
+
+        if (!mCloudConnectionEnabled) {
+            LOG_INF() << "Node is not attached to a unit, cloud connection is disabled";
+        }
+
         mCancelContext.Reset();
 
         if (!mConfig->mCloudMessageLog.empty()) {
@@ -269,7 +259,10 @@ Error Communication::Start()
             }
         }
 
-        (void)mThreadPool.emplace_back(&Communication::HandleConnection, this);
+        if (mCloudConnectionEnabled) {
+            (void)mThreadPool.emplace_back(&Communication::HandleConnection, this);
+        }
+
         (void)mThreadPool.emplace_back(&Communication::HandleSendQueue, this);
         (void)mThreadPool.emplace_back(&Communication::HandleUnacknowledgedMessages, this);
 
@@ -1164,6 +1157,12 @@ Error Communication::EnqueueMessage(const Message& msg, const OnResponseReceived
     LOG_DBG() << "Enqueue message" << Log::Field("txn", msg.Txn().c_str())
               << Log::Field("correlationId", msg.CorrelationID().c_str());
 
+    if (!mCloudConnectionEnabled) {
+        LOG_DBG() << "Cloud connection is disabled, message dropped" << Log::Field("txn", msg.Txn().c_str());
+
+        return ErrorEnum::eNone;
+    }
+
     if (onResponseReceived) {
         (void)mResponseHandlers.try_emplace(msg.CorrelationID(), onResponseReceived);
     }
@@ -1300,119 +1299,6 @@ void Communication::HandleMessage(const ResponseInfo& info, const OverrideEnvVar
 
     if (auto err = mEnvVarHandler->OverrideEnvVars(request); !err.IsNone()) {
         LOG_ERR() << "Override env vars failed" << Log::Field(err);
-    }
-}
-
-void Communication::HandleMessage(const ResponseInfo& info, const StartProvisioningRequest& request)
-{
-    LOG_DBG() << "Received start provisioning request message" << Log::Field("txn", info.mTxn.c_str())
-              << Log::Field("nodeID", request.mNodeID.CStr());
-
-    if (auto err = SendAck(info.mTxn); !err.IsNone()) {
-        LOG_ERR() << "Send ack failed" << Log::Field("txn", info.mTxn.c_str()) << Log::Field(err);
-    }
-
-    auto response = std::make_unique<StartProvisioningResponse>();
-
-    if (auto err = response->mCorrelationID.Assign(info.mCorrelationID.c_str()); !err.IsNone()) {
-        LOG_ERR() << "Failed to assign correlation ID to response" << Log::Field(err);
-
-        return;
-    }
-
-    if (auto err = response->mNodeID.Assign(request.mNodeID); !err.IsNone()) {
-        LOG_ERR() << "Failed to assign node ID to response" << Log::Field(err);
-
-        return;
-    }
-
-    auto sendResponse = DeferRelease(response.get(), [this, &info](const StartProvisioningResponse* response) {
-        if (auto err = SendProvisioningResponse(info.mCorrelationID, CreateMessageData(*response)); !err.IsNone()) {
-            LOG_ERR() << "Send start provisioning failed" << Log::Field(err);
-        }
-    });
-
-    if (auto err = mProvisioningHandler->StartProvisioning(request.mNodeID, request.mPassword); !err.IsNone()) {
-        response->mError = AOS_ERROR_WRAP(err);
-
-        return;
-    }
-
-    auto nodeStorageIDs = std::make_unique<iam::provisionmanager::StorageIDs>();
-
-    if (auto err = mProvisioningHandler->GetCertKeyStorageIDs(request.mNodeID, *nodeStorageIDs); !err.IsNone()) {
-        response->mError = AOS_ERROR_WRAP(err);
-
-        return;
-    }
-
-    for (const auto& cert : *nodeStorageIDs) {
-        if (auto err = response->mCSRs.EmplaceBack(); !err.IsNone()) {
-            response->mError = AOS_ERROR_WRAP(err);
-
-            return;
-        }
-
-        if (auto err = response->mCSRs.Back().mType.FromString(cert); !err.IsNone()) {
-            response->mError = AOS_ERROR_WRAP(err);
-
-            return;
-        }
-
-        if (auto err
-            = mCertHandler->CreateKey(request.mNodeID, cert, "", request.mPassword.CStr(), response->mCSRs.Back().mCSR);
-            !err.IsNone()) {
-            response->mError = AOS_ERROR_WRAP(err);
-
-            return;
-        }
-    }
-}
-
-void Communication::HandleMessage(const ResponseInfo& info, const FinishProvisioningRequest& request)
-{
-    LOG_DBG() << "Received finish provisioning request message" << Log::Field("txn", info.mTxn.c_str())
-              << Log::Field("nodeID", request.mNodeID.CStr());
-
-    if (auto err = SendAck(info.mTxn); !err.IsNone()) {
-        LOG_ERR() << "Send ack failed" << Log::Field("txn", info.mTxn.c_str()) << Log::Field(err);
-    }
-
-    auto response = std::make_unique<FinishProvisioningResponse>();
-
-    if (auto err = response->mCorrelationID.Assign(info.mCorrelationID.c_str()); !err.IsNone()) {
-        LOG_ERR() << "Failed to assign correlation ID to response" << Log::Field(err);
-
-        return;
-    }
-
-    if (auto err = response->mNodeID.Assign(request.mNodeID); !err.IsNone()) {
-        LOG_ERR() << "Failed to assign node ID to response" << Log::Field(err);
-
-        return;
-    }
-
-    auto sendResponse = DeferRelease(response.get(), [this, &info](const FinishProvisioningResponse* response) {
-        if (auto err = SendProvisioningResponse(info.mCorrelationID, CreateMessageData(*response)); !err.IsNone()) {
-            LOG_ERR() << "Send finish provisioning failed" << Log::Field(err);
-        }
-    });
-
-    for (const auto& cert : request.mCertificates) {
-        auto certInfo = std::make_unique<CertInfo>();
-
-        if (auto err = mCertHandler->ApplyCert(request.mNodeID, cert.mCertType.ToString(), cert.mCertChain, *certInfo);
-            !err.IsNone()) {
-            response->mError = AOS_ERROR_WRAP(err);
-
-            return;
-        }
-    }
-
-    if (auto err = mProvisioningHandler->FinishProvisioning(request.mNodeID, request.mPassword); !err.IsNone()) {
-        response->mError = AOS_ERROR_WRAP(err);
-
-        return;
     }
 }
 

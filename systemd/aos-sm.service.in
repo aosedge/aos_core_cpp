@@ -2,7 +2,7 @@
 Description=AosCore Service Manager
 Wants=network-online.target dbus.service aos-iam.service
 After=network-online.target dbus.service aos-iam.service
-ConditionPathExists=/var/aos/.provisionstate
+ConditionPathExists=!/var/aos/.unprovisioned
 PartOf=aos.target
 
 [Service]

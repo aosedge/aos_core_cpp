@@ -82,7 +82,7 @@ TEST_F(CloudProtocolMonitoring, Monitoring)
 {
     constexpr auto cJSON = R"({"messageType":"monitoringData","correlationId":"id",)"
                            R"("nodes":[{"node":{"codename":"node1"},"nodeStates":[)"
-                           R"({"timestamp":"2024-01-31T12:00:00.000000Z","state":"provisioned","isConnected":true},)"
+                           R"({"timestamp":"2024-01-31T12:00:00.000000Z","state":"attached","isConnected":true},)"
                            R"({"timestamp":"2024-01-31T12:01:00.000000Z","state":"unprovisioned","isConnected":true}],)"
                            R"("items":[{"timestamp":"2024-01-31T12:00:00.000000Z","ram":2048,"cpu":10,"download":1000,)"
                            R"("upload":500,"partitions":[{"name":"partition1","usedSize":100000}]},)"
@@ -106,7 +106,7 @@ TEST_F(CloudProtocolMonitoring, Monitoring)
 
     AddMonitoringData(cTime, 10, 2048, 1000, 500, {{"partition1", 100000}}, monitoring->mNodes.Back().mItems);
 
-    AddNodeStateInfo(cTime, NodeStateEnum::eProvisioned, true, monitoring->mNodes.Back().mStates);
+    AddNodeStateInfo(cTime, NodeStateEnum::eAttached, true, monitoring->mNodes.Back().mStates);
 
     AddMonitoringData(cTime.Add(Time::cMinutes), 11, 2048, 1000, 500, {}, monitoring->mNodes.Back().mItems);
 
@@ -144,8 +144,8 @@ TEST_F(CloudProtocolMonitoring, MonitoringNoInstances)
 {
     constexpr auto cJSON = R"({"messageType":"monitoringData","correlationId":"id",)"
                            R"("nodes":[{"node":{"codename":"node1"},"nodeStates":[)"
-                           R"({"timestamp":"2024-01-31T12:00:00.000000Z","state":"provisioned","isConnected":true},)"
-                           R"({"timestamp":"2024-01-31T12:01:00.000000Z","state":"provisioned","isConnected":false}],)"
+                           R"({"timestamp":"2024-01-31T12:00:00.000000Z","state":"attached","isConnected":true},)"
+                           R"({"timestamp":"2024-01-31T12:01:00.000000Z","state":"attached","isConnected":false}],)"
                            R"("items":[{"timestamp":"2024-01-31T12:00:00.000000Z","ram":2048,"cpu":10,"download":1000,)"
                            R"("upload":500,"partitions":[{"name":"partition1","usedSize":100000}]},)"
                            R"({"timestamp":"2024-01-31T12:01:00.000000Z","ram":2048,"cpu":11,"download":1000,)"
@@ -161,11 +161,11 @@ TEST_F(CloudProtocolMonitoring, MonitoringNoInstances)
 
     AddMonitoringData(cTime, 10, 2048, 1000, 500, {{"partition1", 100000}}, monitoring->mNodes.Back().mItems);
 
-    AddNodeStateInfo(cTime, NodeStateEnum::eProvisioned, true, monitoring->mNodes.Back().mStates);
+    AddNodeStateInfo(cTime, NodeStateEnum::eAttached, true, monitoring->mNodes.Back().mStates);
 
     AddMonitoringData(cTime.Add(Time::cMinutes), 11, 2048, 1000, 500, {}, monitoring->mNodes.Back().mItems);
 
-    AddNodeStateInfo(cTime.Add(Time::cMinutes), NodeStateEnum::eProvisioned, false, monitoring->mNodes.Back().mStates);
+    AddNodeStateInfo(cTime.Add(Time::cMinutes), NodeStateEnum::eAttached, false, monitoring->mNodes.Back().mStates);
 
     monitoring->mNodes.EmplaceBack();
     monitoring->mNodes.Back().mNodeID = "node2";

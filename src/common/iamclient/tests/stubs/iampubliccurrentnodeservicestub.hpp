@@ -63,7 +63,7 @@ public:
 
         nodeInfo.set_node_id(nodeID);
         nodeInfo.set_node_type(nodeType);
-        nodeInfo.set_state("provisioned");
+        nodeInfo.set_state("attached");
 
         return mWriter->Write(nodeInfo);
     }
@@ -89,7 +89,7 @@ public:
 
         response->set_node_id(mNodeID);
         response->set_node_type(mNodeType);
-        response->set_state("provisioned");
+        response->set_state("attached");
 
         return grpc::Status::OK;
     }

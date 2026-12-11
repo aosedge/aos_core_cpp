@@ -10,7 +10,7 @@ set(TARGET_NAME currentnode)
 # Sources
 # ######################################################################################################################
 
-set(SOURCES currentnodehandler.cpp systeminfo.cpp)
+set(SOURCES currentnodehandler.cpp nodestatestorage.cpp systeminfo.cpp)
 
 # ######################################################################################################################
 # Libraries

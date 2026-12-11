@@ -57,7 +57,7 @@ NodeInfo CreateNodeInfo()
     result.mMaxDMIPS = 1024;
     result.mTotalRAM = 2048;
     result.mPhysicalRAM.SetValue(4096);
-    result.mState       = NodeStateEnum::eProvisioned;
+    result.mState       = NodeStateEnum::eAttached;
     result.mIsConnected = true;
 
     result.mOSInfo.mOS = "linux";

@@ -136,7 +136,7 @@ NodeAttribute CreateAttribute(const char* name, const char* value)
     return attribute;
 }
 
-NodeInfo DefaultNodeInfo(NodeState state = NodeStateEnum::eProvisioned, bool isConnected = true)
+NodeInfo DefaultNodeInfo(NodeState state = NodeStateEnum::eAttached, bool isConnected = true)
 {
     NodeInfo nodeInfo;
 
@@ -191,7 +191,7 @@ iamanager::v7::NodeAttribute CreateAttributeProto(const char* name, const char* 
     return attribute;
 }
 
-iamanager::v7::NodeInfo DefaultNodeInfoProto(const std::string& state = "provisioned")
+iamanager::v7::NodeInfo DefaultNodeInfoProto(const std::string& state = "attached")
 {
     iamanager::v7::NodeInfo nodeInfo;
 
@@ -630,8 +630,8 @@ TEST_F(IAMClientTest, StartProvisioningExecFailed)
 TEST_F(IAMClientTest, StartProvisioningWrongNodeState)
 {
     // Init
-    auto [server, client] = InitTest(NodeStateEnum::eProvisioned);
-    NodeInfo nodeInfo     = DefaultNodeInfo(NodeStateEnum::eProvisioned);
+    auto [server, client] = InitTest(NodeStateEnum::eAttached);
+    NodeInfo nodeInfo     = DefaultNodeInfo(NodeStateEnum::eAttached);
 
     // StartProvisioning
     EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo)
@@ -645,23 +645,63 @@ TEST_F(IAMClientTest, StartProvisioningWrongNodeState)
     EXPECT_TRUE(client->Stop().IsNone());
 }
 
-TEST_F(IAMClientTest, FinishProvisioning)
+TEST_F(IAMClientTest, FinishProvisioningSetsProvisionedStateWithoutSystemID)
 {
     // Init
     auto [server, client] = InitTest(NodeStateEnum::eUnprovisioned);
     NodeInfo nodeInfo     = DefaultNodeInfo(NodeStateEnum::eUnprovisioned);
 
     // FinishProvisioning
-    NodeInfo                provNodeInfo    = DefaultNodeInfo(NodeStateEnum::eProvisioned);
-    iamanager::v7::NodeInfo expProvNodeInfo = DefaultNodeInfoProto("provisioned");
-
     EXPECT_CALL(mCurrentNodeHandler, SetState(NodeState(NodeStateEnum::eProvisioned)));
     EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo)
         .WillOnce(DoAll(SetArgReferee<0>(nodeInfo), Return(ErrorEnum::eNone)));
 
-    EXPECT_CALL(mProvisionManager, FinishProvisioning(cPassword)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mProvisionManager, FinishProvisioning(cPassword, _)).WillOnce(Return(ErrorEnum::eNone));
 
     EXPECT_CALL(*server, OnFinishProvisioningResponse(cErrorInfoOK));
+
+    server->FinishProvisioningRequest(nodeInfo.mNodeID.CStr(), cPassword.CStr());
+    server->WaitResponse();
+
+    EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, FinishProvisioningSetsAttachedStateWithSystemID)
+{
+    // Init
+    auto [server, client] = InitTest(NodeStateEnum::eUnprovisioned);
+    NodeInfo nodeInfo     = DefaultNodeInfo(NodeStateEnum::eUnprovisioned);
+
+    // FinishProvisioning
+    EXPECT_CALL(mCurrentNodeHandler, SetState(NodeState(NodeStateEnum::eAttached)));
+    EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo)
+        .WillOnce(DoAll(SetArgReferee<0>(nodeInfo), Return(ErrorEnum::eNone)));
+
+    EXPECT_CALL(mProvisionManager, FinishProvisioning(cPassword, _))
+        .WillOnce(DoAll(SetArgReferee<1>(StaticString<cIDLen>("system-id")), Return(ErrorEnum::eNone)));
+
+    EXPECT_CALL(*server, OnFinishProvisioningResponse(cErrorInfoOK));
+
+    server->FinishProvisioningRequest(nodeInfo.mNodeID.CStr(), cPassword.CStr());
+    server->WaitResponse();
+
+    EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, FinishProvisioningFails)
+{
+    // Init
+    auto [server, client] = InitTest(NodeStateEnum::eUnprovisioned);
+    NodeInfo nodeInfo     = DefaultNodeInfo(NodeStateEnum::eUnprovisioned);
+
+    // FinishProvisioning
+    EXPECT_CALL(mCurrentNodeHandler, SetState).Times(0);
+    EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo)
+        .WillOnce(DoAll(SetArgReferee<0>(nodeInfo), Return(ErrorEnum::eNone)));
+
+    EXPECT_CALL(mProvisionManager, FinishProvisioning(cPassword, _)).WillOnce(Return(ErrorEnum::eInvalidArgument));
+
+    EXPECT_CALL(*server, OnFinishProvisioningResponse(Not(cErrorInfoOK)));
 
     server->FinishProvisioningRequest(nodeInfo.mNodeID.CStr(), cPassword.CStr());
     server->WaitResponse();
@@ -672,8 +712,8 @@ TEST_F(IAMClientTest, FinishProvisioning)
 TEST_F(IAMClientTest, FinishProvisioningWrongNodeState)
 {
     // Init
-    auto [server, client] = InitTest(NodeStateEnum::eProvisioned);
-    NodeInfo nodeInfo     = DefaultNodeInfo(NodeStateEnum::eProvisioned);
+    auto [server, client] = InitTest(NodeStateEnum::eAttached);
+    NodeInfo nodeInfo     = DefaultNodeInfo(NodeStateEnum::eAttached);
 
     // FinishProvisioning
     EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo)
@@ -689,8 +729,8 @@ TEST_F(IAMClientTest, FinishProvisioningWrongNodeState)
 TEST_F(IAMClientTest, Deprovision)
 {
     // Init
-    auto [server, client] = InitTest(NodeStateEnum::eProvisioned);
-    NodeInfo nodeInfo     = DefaultNodeInfo(NodeStateEnum::eProvisioned);
+    auto [server, client] = InitTest(NodeStateEnum::eAttached);
+    NodeInfo nodeInfo     = DefaultNodeInfo(NodeStateEnum::eAttached);
 
     // Deprovision
     NodeInfo                deprovNodeInfo    = DefaultNodeInfo(NodeStateEnum::eUnprovisioned);
@@ -731,8 +771,8 @@ TEST_F(IAMClientTest, DeprovisionWrongNodeState)
 TEST_F(IAMClientTest, PauseNode)
 {
     // Init
-    auto [server, client] = InitTest(NodeStateEnum::eProvisioned);
-    NodeInfo nodeInfo     = DefaultNodeInfo(NodeStateEnum::eProvisioned);
+    auto [server, client] = InitTest(NodeStateEnum::eAttached);
+    NodeInfo nodeInfo     = DefaultNodeInfo(NodeStateEnum::eAttached);
 
     // Pause
     NodeInfo                pausedNodeInfo    = DefaultNodeInfo(NodeStateEnum::ePaused);
@@ -778,10 +818,10 @@ TEST_F(IAMClientTest, ResumeNode)
     NodeInfo nodeInfo     = DefaultNodeInfo(NodeStateEnum::ePaused);
 
     // Resume
-    NodeInfo                resumedNodeInfo    = DefaultNodeInfo(NodeStateEnum::eProvisioned);
-    iamanager::v7::NodeInfo expResumedNodeInfo = DefaultNodeInfoProto("provisioned");
+    NodeInfo                resumedNodeInfo    = DefaultNodeInfo(NodeStateEnum::eAttached);
+    iamanager::v7::NodeInfo expResumedNodeInfo = DefaultNodeInfoProto("attached");
 
-    EXPECT_CALL(mCurrentNodeHandler, SetState(NodeState(NodeStateEnum::eProvisioned)));
+    EXPECT_CALL(mCurrentNodeHandler, SetState(NodeState(NodeStateEnum::eAttached)));
     EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo)
         .WillOnce(DoAll(SetArgReferee<0>(nodeInfo), Return(ErrorEnum::eNone)))
         .WillOnce(DoAll(SetArgReferee<0>(resumedNodeInfo), Return(ErrorEnum::eNone)));

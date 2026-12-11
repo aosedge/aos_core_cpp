@@ -97,6 +97,10 @@ protected:
     iamclient::CertProviderMock            mCertProvider;
     crypto::CertLoaderStub                 mCertLoader;
 
+    bool      mIsMainNode {true};
+    bool      mProvisioningMode {false};
+    NodeState mNodeState {NodeStateEnum::eUnprovisioned};
+
 private:
     void SetUp() override;
     void TearDown() override;
@@ -121,7 +125,11 @@ void ProtectedMessageHandlerTest::SetUp()
     EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo).WillRepeatedly(Invoke([&](NodeInfo& nodeInfo) {
         nodeInfo.mNodeID   = "node0";
         nodeInfo.mNodeType = "test-type";
-        nodeInfo.mAttrs.PushBack({"MainNode", ""});
+        nodeInfo.mState    = mNodeState;
+
+        if (mIsMainNode) {
+            nodeInfo.mAttrs.PushBack({"MainNode", ""});
+        }
 
         LOG_DBG() << "CurrentNodeHandler::GetCurrentNodeInfo: " << nodeInfo.mNodeID.CStr() << ", "
                   << nodeInfo.mNodeType.CStr();
@@ -129,7 +137,7 @@ void ProtectedMessageHandlerTest::SetUp()
     }));
 
     auto err = mServerHandler.Init(mNodeController, mIdentProvider, mPermHandler, mCurrentNodeHandler, mNodeManager,
-        mCertProvider, mProvisionManager, mCertLoader);
+        mCertProvider, mProvisionManager, mCertLoader, mProvisioningMode);
 
     ASSERT_TRUE(err.IsNone()) << "Failed to initialize public message handler: " << err.Message();
 
@@ -217,7 +225,7 @@ TEST_F(ProtectedMessageHandlerTest, ResumeNodeSucceeds)
 
     EXPECT_CALL(mNodeManager, SetNodeState).WillOnce(Invoke([](const String& nodeID, NodeState state) {
         EXPECT_EQ(nodeID, "node0");
-        EXPECT_EQ(state.GetValue(), NodeStateEnum::eProvisioned);
+        EXPECT_EQ(state.GetValue(), NodeStateEnum::eAttached);
 
         return ErrorEnum::eNone;
     }));
@@ -244,7 +252,7 @@ TEST_F(ProtectedMessageHandlerTest, ResumeNodeFails)
 
     EXPECT_CALL(mNodeManager, SetNodeState).WillOnce(Invoke([](const String& nodeID, NodeState state) {
         EXPECT_EQ(nodeID, "node0");
-        EXPECT_EQ(state.GetValue(), NodeStateEnum::eProvisioned);
+        EXPECT_EQ(state.GetValue(), NodeStateEnum::eAttached);
 
         return ErrorEnum::eFailed;
     }));
@@ -354,7 +362,61 @@ TEST_F(ProtectedMessageHandlerTest, StartProvisioningFails)
     EXPECT_FALSE(response.error().message().empty());
 }
 
-TEST_F(ProtectedMessageHandlerTest, FinishProvisioningSucceeds)
+TEST_F(ProtectedMessageHandlerTest, StartProvisioningFailsInWrongState)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMProvisioningService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    for (const auto state :
+        {NodeStateEnum::eProvisioned, NodeStateEnum::eAttached, NodeStateEnum::ePaused, NodeStateEnum::eError}) {
+        mNodeState = state;
+
+        grpc::ClientContext                 context;
+        iamproto::StartProvisioningRequest  request;
+        iamproto::StartProvisioningResponse response;
+
+        request.set_node_id("node0");
+
+        EXPECT_CALL(mProvisionManager, StartProvisioning).Times(0);
+
+        auto status = clientStub->StartProvisioning(&context, request, &response);
+
+        ASSERT_TRUE(status.ok()) << "StartProvisioning failed: code = " << status.error_code()
+                                 << ", message = " << status.error_message();
+
+        EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eWrongState));
+    }
+}
+
+TEST_F(ProtectedMessageHandlerTest, FinishProvisioningFailsInWrongState)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMProvisioningService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    for (const auto state :
+        {NodeStateEnum::eProvisioned, NodeStateEnum::eAttached, NodeStateEnum::ePaused, NodeStateEnum::eError}) {
+        mNodeState = state;
+
+        grpc::ClientContext                  context;
+        iamproto::FinishProvisioningRequest  request;
+        iamproto::FinishProvisioningResponse response;
+
+        request.set_node_id("node0");
+
+        EXPECT_CALL(mProvisionManager, FinishProvisioning).Times(0);
+        EXPECT_CALL(mCurrentNodeHandler, SetState).Times(0);
+        EXPECT_CALL(mNodeManager, SetNodeState).Times(0);
+
+        auto status = clientStub->FinishProvisioning(&context, request, &response);
+
+        ASSERT_TRUE(status.ok()) << "FinishProvisioning failed: code = " << status.error_code()
+                                 << ", message = " << status.error_message();
+
+        EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eWrongState));
+    }
+}
+
+TEST_F(ProtectedMessageHandlerTest, FinishProvisioningSetsProvisionedStateWithoutSystemID)
 {
     auto clientStub = CreateClientStub<iamproto::IAMProvisioningService>();
     ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
@@ -367,6 +429,13 @@ TEST_F(ProtectedMessageHandlerTest, FinishProvisioningSucceeds)
 
     EXPECT_CALL(mProvisionManager, FinishProvisioning).WillOnce(Return(ErrorEnum::eNone));
 
+    EXPECT_CALL(mNodeManager, SetNodeState).WillOnce(Invoke([](const String& nodeID, NodeState state) {
+        EXPECT_EQ(nodeID, "node0");
+        EXPECT_EQ(state.GetValue(), NodeStateEnum::eProvisioned);
+
+        return ErrorEnum::eNone;
+    }));
+
     auto status = clientStub->FinishProvisioning(&context, request, &response);
 
     ASSERT_TRUE(status.ok()) << "FinishProvisioning failed: code = " << status.error_code()
@@ -374,6 +443,60 @@ TEST_F(ProtectedMessageHandlerTest, FinishProvisioningSucceeds)
 
     EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eNone));
     EXPECT_TRUE(response.error().message().empty());
+}
+
+TEST_F(ProtectedMessageHandlerTest, FinishProvisioningSetsAttachedStateWithSystemID)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMProvisioningService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    grpc::ClientContext                  context;
+    iamproto::FinishProvisioningRequest  request;
+    iamproto::FinishProvisioningResponse response;
+
+    request.set_node_id("node0");
+
+    EXPECT_CALL(mProvisionManager, FinishProvisioning)
+        .WillOnce(DoAll(SetArgReferee<1>(StaticString<cIDLen>("system-id")), Return(ErrorEnum::eNone)));
+
+    EXPECT_CALL(mNodeManager, SetNodeState).WillOnce(Invoke([](const String& nodeID, NodeState state) {
+        EXPECT_EQ(nodeID, "node0");
+        EXPECT_EQ(state.GetValue(), NodeStateEnum::eAttached);
+
+        return ErrorEnum::eNone;
+    }));
+
+    auto status = clientStub->FinishProvisioning(&context, request, &response);
+
+    ASSERT_TRUE(status.ok()) << "FinishProvisioning failed: code = " << status.error_code()
+                             << ", message = " << status.error_message();
+
+    EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eNone));
+    EXPECT_TRUE(response.error().message().empty());
+}
+
+TEST_F(ProtectedMessageHandlerTest, FinishProvisioningFailsOnInconsistentSystemID)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMProvisioningService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    grpc::ClientContext                  context;
+    iamproto::FinishProvisioningRequest  request;
+    iamproto::FinishProvisioningResponse response;
+
+    request.set_node_id("node0");
+
+    EXPECT_CALL(mProvisionManager, FinishProvisioning).WillOnce(Return(ErrorEnum::eInvalidArgument));
+    EXPECT_CALL(mCurrentNodeHandler, SetState).Times(0);
+    EXPECT_CALL(mNodeManager, SetNodeState).Times(0);
+
+    auto status = clientStub->FinishProvisioning(&context, request, &response);
+
+    ASSERT_TRUE(status.ok()) << "FinishProvisioning failed: code = " << status.error_code()
+                             << ", message = " << status.error_message();
+
+    EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eInvalidArgument));
+    EXPECT_FALSE(response.error().message().empty());
 }
 
 TEST_F(ProtectedMessageHandlerTest, FinishProvisioningFails)
@@ -669,6 +792,246 @@ TEST_F(ProtectedMessageHandlerTest, UnregisterInstanceFails)
     auto status = clientStub->UnregisterInstance(&context, request, &response);
 
     ASSERT_FALSE(status.ok());
+}
+
+/***********************************************************************************************************************
+ * Secondary node tests
+ **********************************************************************************************************************/
+
+class SecondaryNodeProvisioningModeTest : public ProtectedMessageHandlerTest {
+protected:
+    SecondaryNodeProvisioningModeTest()
+    {
+        mIsMainNode       = false;
+        mProvisioningMode = true;
+    }
+};
+
+class SecondaryNodeNormalModeTest : public ProtectedMessageHandlerTest {
+protected:
+    SecondaryNodeNormalModeTest()
+    {
+        mIsMainNode       = false;
+        mProvisioningMode = false;
+    }
+};
+
+TEST_F(SecondaryNodeProvisioningModeTest, ProvisioningSequenceSucceeds)
+{
+    auto provisioningStub = CreateClientStub<iamproto::IAMProvisioningService>();
+    ASSERT_NE(provisioningStub, nullptr) << "Failed to create client stub";
+
+    auto certificateStub = CreateClientStub<iamproto::IAMCertificateService>();
+    ASSERT_NE(certificateStub, nullptr) << "Failed to create client stub";
+
+    // GetCertTypes with empty node ID
+
+    {
+        grpc::ClientContext                   context;
+        iamproto::GetCertKeyStorageIDsRequest request;
+        iamproto::CertKeyStorageIDs           response;
+
+        iam::provisionmanager::StorageIDs storageIDs;
+        storageIDs.PushBack("type1");
+
+        EXPECT_CALL(mProvisionManager, GetCertKeyStorageIDs)
+            .WillOnce(Return(RetWithError<iam::provisionmanager::StorageIDs>(storageIDs, ErrorEnum::eNone)));
+
+        auto status = provisioningStub->GetCertKeyStorageIDs(&context, request, &response);
+
+        ASSERT_TRUE(status.ok()) << status.error_message();
+        EXPECT_EQ(response.storage_ids_size(), 1);
+    }
+
+    // StartProvisioning with own node ID
+
+    {
+        grpc::ClientContext                 context;
+        iamproto::StartProvisioningRequest  request;
+        iamproto::StartProvisioningResponse response;
+
+        request.set_node_id("node0");
+
+        EXPECT_CALL(mProvisionManager, StartProvisioning).WillOnce(Return(ErrorEnum::eNone));
+
+        auto status = provisioningStub->StartProvisioning(&context, request, &response);
+
+        ASSERT_TRUE(status.ok()) << status.error_message();
+        EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eNone));
+    }
+
+    // CreateKey with empty node ID
+
+    {
+        grpc::ClientContext         context;
+        iamproto::CreateKeyRequest  request;
+        iamproto::CreateKeyResponse response;
+
+        request.set_storage_id("iam");
+
+        EXPECT_CALL(mProvisionManager, CreateKey).WillOnce(Return(ErrorEnum::eNone));
+
+        auto status = certificateStub->CreateKey(&context, request, &response);
+
+        ASSERT_TRUE(status.ok()) << status.error_message();
+        EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eNone));
+    }
+
+    // ApplyCert with own node ID
+
+    {
+        grpc::ClientContext         context;
+        iamproto::ApplyCertRequest  request;
+        iamproto::ApplyCertResponse response;
+
+        request.set_node_id("node0");
+        request.set_storage_id("iam");
+
+        EXPECT_CALL(mProvisionManager, ApplyCert).WillOnce(Return(ErrorEnum::eNone));
+
+        auto status = certificateStub->ApplyCert(&context, request, &response);
+
+        ASSERT_TRUE(status.ok()) << status.error_message();
+        EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eNone));
+    }
+
+    // FinishProvisioning with own node ID sets node state
+
+    {
+        grpc::ClientContext                  context;
+        iamproto::FinishProvisioningRequest  request;
+        iamproto::FinishProvisioningResponse response;
+
+        request.set_node_id("node0");
+
+        EXPECT_CALL(mProvisionManager, FinishProvisioning).WillOnce(Return(ErrorEnum::eNone));
+        EXPECT_CALL(mCurrentNodeHandler, SetState(NodeState(NodeStateEnum::eProvisioned)))
+            .WillOnce(Return(ErrorEnum::eNone));
+        EXPECT_CALL(mNodeManager, SetNodeState(String("node0"), NodeState(NodeStateEnum::eProvisioned)))
+            .WillOnce(Return(ErrorEnum::eNone));
+
+        auto status = provisioningStub->FinishProvisioning(&context, request, &response);
+
+        ASSERT_TRUE(status.ok()) << status.error_message();
+        EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eNone));
+    }
+}
+
+TEST_F(SecondaryNodeProvisioningModeTest, RequestsForOtherNodeFail)
+{
+    auto provisioningStub = CreateClientStub<iamproto::IAMProvisioningService>();
+    ASSERT_NE(provisioningStub, nullptr) << "Failed to create client stub";
+
+    auto certificateStub = CreateClientStub<iamproto::IAMCertificateService>();
+    ASSERT_NE(certificateStub, nullptr) << "Failed to create client stub";
+
+    EXPECT_CALL(mProvisionManager, StartProvisioning).Times(0);
+    EXPECT_CALL(mProvisionManager, FinishProvisioning).Times(0);
+    EXPECT_CALL(mProvisionManager, GetCertKeyStorageIDs).Times(0);
+    EXPECT_CALL(mProvisionManager, CreateKey).Times(0);
+    EXPECT_CALL(mProvisionManager, ApplyCert).Times(0);
+    EXPECT_CALL(mNodeManager, SetNodeState).Times(0);
+
+    const auto start = std::chrono::steady_clock::now();
+
+    {
+        grpc::ClientContext                 context;
+        iamproto::StartProvisioningRequest  request;
+        iamproto::StartProvisioningResponse response;
+
+        request.set_node_id("node1");
+
+        EXPECT_FALSE(provisioningStub->StartProvisioning(&context, request, &response).ok());
+    }
+
+    {
+        grpc::ClientContext                  context;
+        iamproto::FinishProvisioningRequest  request;
+        iamproto::FinishProvisioningResponse response;
+
+        request.set_node_id("node1");
+
+        EXPECT_FALSE(provisioningStub->FinishProvisioning(&context, request, &response).ok());
+    }
+
+    {
+        grpc::ClientContext                   context;
+        iamproto::GetCertKeyStorageIDsRequest request;
+        iamproto::CertKeyStorageIDs           response;
+
+        request.set_node_id("node1");
+
+        EXPECT_FALSE(provisioningStub->GetCertKeyStorageIDs(&context, request, &response).ok());
+    }
+
+    {
+        grpc::ClientContext         context;
+        iamproto::CreateKeyRequest  request;
+        iamproto::CreateKeyResponse response;
+
+        request.set_node_id("node1");
+
+        EXPECT_FALSE(certificateStub->CreateKey(&context, request, &response).ok());
+    }
+
+    {
+        grpc::ClientContext         context;
+        iamproto::ApplyCertRequest  request;
+        iamproto::ApplyCertResponse response;
+
+        request.set_node_id("node1");
+
+        EXPECT_FALSE(certificateStub->ApplyCert(&context, request, &response).ok());
+    }
+
+    // Requests must fail without waiting for a node stream.
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+}
+
+TEST_F(SecondaryNodeProvisioningModeTest, NodesServiceIsNotRegistered)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMNodesService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    grpc::ClientContext         context;
+    iamproto::PauseNodeRequest  request;
+    iamproto::PauseNodeResponse response;
+
+    auto status = clientStub->PauseNode(&context, request, &response);
+
+    EXPECT_EQ(status.error_code(), grpc::StatusCode::UNIMPLEMENTED);
+}
+
+TEST_F(SecondaryNodeNormalModeTest, ProvisioningAndCertificateServicesAreNotRegistered)
+{
+    auto provisioningStub = CreateClientStub<iamproto::IAMProvisioningService>();
+    ASSERT_NE(provisioningStub, nullptr) << "Failed to create client stub";
+
+    auto certificateStub = CreateClientStub<iamproto::IAMCertificateService>();
+    ASSERT_NE(certificateStub, nullptr) << "Failed to create client stub";
+
+    EXPECT_CALL(mProvisionManager, StartProvisioning).Times(0);
+    EXPECT_CALL(mProvisionManager, CreateKey).Times(0);
+
+    {
+        grpc::ClientContext                 context;
+        iamproto::StartProvisioningRequest  request;
+        iamproto::StartProvisioningResponse response;
+
+        auto status = provisioningStub->StartProvisioning(&context, request, &response);
+
+        EXPECT_EQ(status.error_code(), grpc::StatusCode::UNIMPLEMENTED);
+    }
+
+    {
+        grpc::ClientContext         context;
+        iamproto::CreateKeyRequest  request;
+        iamproto::CreateKeyResponse response;
+
+        auto status = certificateStub->CreateKey(&context, request, &response);
+
+        EXPECT_EQ(status.error_code(), grpc::StatusCode::UNIMPLEMENTED);
+    }
 }
 
 } // namespace aos::iam::iamserver

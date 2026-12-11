@@ -52,11 +52,13 @@ public:
      * @param certProvider certificate provider.
      * @param provisionManager provision manager.
      * @param certLoader certificate loader.
+     * @param provisioningMode flag indicating whether provisioning mode is active.
      */
     Error Init(NodeController& nodeController, aos::iamclient::IdentProviderItf& identProvider, // NOSONAR cpp:S1242
         iam::permhandler::PermHandlerItf& permHandler, iam::currentnode::CurrentNodeHandlerItf& currentNodeHandler,
         iam::nodemanager::NodeManagerItf& nodeManager, aos::iamclient::CertProviderItf& certProvider,
-        iam::provisionmanager::ProvisionManagerItf& provisionManager, crypto::CertLoaderItf& certLoader);
+        iam::provisionmanager::ProvisionManagerItf& provisionManager, crypto::CertLoaderItf& certLoader,
+        bool provisioningMode);
 
     /**
      * Registers grpc services.
@@ -81,6 +83,21 @@ public:
 private:
     static constexpr auto cDefaultTimeout      = std::chrono::minutes(1);
     static constexpr auto cProvisioningTimeout = std::chrono::minutes(5);
+
+    inline static const Error cForwardNotSupportedError
+        = {ErrorEnum::eNotSupported, "forwarding requests to other nodes is not supported on secondary node"};
+
+    Error CheckProvisioningAllowed();
+
+    template <typename R>
+    grpc::Status ForwardRequest(R request)
+    {
+        if (!GetNodeInfo().IsMainNode()) {
+            return common::pbconvert::ConvertAosErrorToGrpcStatus(cForwardNotSupportedError);
+        }
+
+        return RequestWithRetry(request);
+    }
 
     // IAMPublicNodesService interface
     grpc::Status RegisterNode(grpc::ServerContext*                                              context,
@@ -120,6 +137,7 @@ private:
 
     iam::provisionmanager::ProvisionManagerItf* mProvisionManager = nullptr;
     crypto::CertLoaderItf*                      mCertLoader       = nullptr;
+    bool                                        mProvisioningMode = false;
 };
 
 } // namespace aos::iam::iamserver

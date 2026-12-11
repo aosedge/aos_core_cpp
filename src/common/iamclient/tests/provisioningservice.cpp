@@ -69,46 +69,6 @@ TEST_F(ProvisioningServiceTest, GetCertKeyStorageIDs)
     EXPECT_STREQ(mStub->GetLastNodeID().c_str(), "node1");
 }
 
-TEST_F(ProvisioningServiceTest, StartProvisioning)
-{
-    auto err = mService->StartProvisioning("node1", "password123");
-
-    EXPECT_EQ(err, aos::ErrorEnum::eNone);
-    EXPECT_STREQ(mStub->GetLastNodeID().c_str(), "node1");
-    EXPECT_STREQ(mStub->GetLastPassword().c_str(), "password123");
-}
-
-TEST_F(ProvisioningServiceTest, StartProvisioningWithError)
-{
-    mStub->SetProvisioningError(1, "Provisioning failed");
-
-    auto err = mService->StartProvisioning("node1", "password123");
-
-    EXPECT_NE(err, aos::ErrorEnum::eNone);
-    EXPECT_EQ(err.Code(), 1);
-    EXPECT_STREQ(err.Message(), "Provisioning failed");
-}
-
-TEST_F(ProvisioningServiceTest, FinishProvisioning)
-{
-    auto err = mService->FinishProvisioning("node2", "password456");
-
-    EXPECT_EQ(err, aos::ErrorEnum::eNone);
-    EXPECT_STREQ(mStub->GetLastNodeID().c_str(), "node2");
-    EXPECT_STREQ(mStub->GetLastPassword().c_str(), "password456");
-}
-
-TEST_F(ProvisioningServiceTest, FinishProvisioningWithError)
-{
-    mStub->SetProvisioningError(2, "Finish failed");
-
-    auto err = mService->FinishProvisioning("node2", "password456");
-
-    EXPECT_NE(err, aos::ErrorEnum::eNone);
-    EXPECT_EQ(err.Code(), 2);
-    EXPECT_STREQ(err.Message(), "Finish failed");
-}
-
 TEST_F(ProvisioningServiceTest, Deprovision)
 {
     auto err = mService->Deprovision("node3", "password789");

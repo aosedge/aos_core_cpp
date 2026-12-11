@@ -91,40 +91,6 @@ public:
         return grpc::Status::OK;
     }
 
-    grpc::Status StartProvisioning([[maybe_unused]] grpc::ServerContext* context,
-        const iamanager::v7::StartProvisioningRequest*                   request,
-        iamanager::v7::StartProvisioningResponse*                        response) override
-    {
-        std::lock_guard lock {mMutex};
-
-        mLastNodeID   = request->node_id();
-        mLastPassword = request->password();
-
-        if (mHasError) {
-            response->mutable_error()->set_exit_code(mErrorExitCode);
-            response->mutable_error()->set_message(mErrorMessage);
-        }
-
-        return grpc::Status::OK;
-    }
-
-    grpc::Status FinishProvisioning([[maybe_unused]] grpc::ServerContext* context,
-        const iamanager::v7::FinishProvisioningRequest*                   request,
-        iamanager::v7::FinishProvisioningResponse*                        response) override
-    {
-        std::lock_guard lock {mMutex};
-
-        mLastNodeID   = request->node_id();
-        mLastPassword = request->password();
-
-        if (mHasError) {
-            response->mutable_error()->set_exit_code(mErrorExitCode);
-            response->mutable_error()->set_message(mErrorMessage);
-        }
-
-        return grpc::Status::OK;
-    }
-
     grpc::Status Deprovision([[maybe_unused]] grpc::ServerContext* context,
         const iamanager::v7::DeprovisionRequest* request, iamanager::v7::DeprovisionResponse* response) override
     {

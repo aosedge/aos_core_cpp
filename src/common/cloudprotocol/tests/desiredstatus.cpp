@@ -36,7 +36,7 @@ public:
  * Tests
  **********************************************************************************************************************/
 
-TEST_F(CloudProtocolDesiredStatus, Nodes)
+TEST_F(CloudProtocolDesiredStatus, ProvisionedNodeStateIsParsedAsAttached)
 {
     constexpr auto cJSON = R"({
         "messageType": "desiredStatus",
@@ -45,6 +45,35 @@ TEST_F(CloudProtocolDesiredStatus, Nodes)
             {
                 "item": {"codename": "node-1"},
                 "state": "provisioned"
+            }
+        ]
+    })";
+
+    auto desiredStatus = std::make_unique<DesiredStatus>();
+
+    auto [jsonVar, err] = common::utils::ParseJson(cJSON);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    auto wrapper = common::utils::CaseInsensitiveObjectWrapper(jsonVar);
+
+    err = FromJSON(wrapper, *desiredStatus);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    ASSERT_EQ(desiredStatus->mNodes.Size(), 1);
+
+    EXPECT_STREQ(desiredStatus->mNodes[0].mNodeID.CStr(), "node-1");
+    EXPECT_EQ(desiredStatus->mNodes[0].mState, DesiredNodeStateEnum::eAttached);
+}
+
+TEST_F(CloudProtocolDesiredStatus, Nodes)
+{
+    constexpr auto cJSON = R"({
+        "messageType": "desiredStatus",
+        "correlationId": "id",
+        "nodes": [
+            {
+                "item": {"codename": "node-1"},
+                "state": "attached"
             },
             {
                 "item": {"codename": "node-2"},
@@ -67,7 +96,7 @@ TEST_F(CloudProtocolDesiredStatus, Nodes)
     ASSERT_EQ(desiredStatus->mNodes.Size(), 2);
 
     EXPECT_STREQ(desiredStatus->mNodes[0].mNodeID.CStr(), "node-1");
-    EXPECT_EQ(desiredStatus->mNodes[0].mState, DesiredNodeStateEnum::eProvisioned);
+    EXPECT_EQ(desiredStatus->mNodes[0].mState, DesiredNodeStateEnum::eAttached);
 
     EXPECT_STREQ(desiredStatus->mNodes[1].mNodeID.CStr(), "node-2");
     EXPECT_EQ(desiredStatus->mNodes[1].mState, DesiredNodeStateEnum::ePaused);
@@ -460,7 +489,7 @@ TEST_F(CloudProtocolDesiredStatus, ToFromJSON)
     // Nodes
     inDesiredStatus->mNodes.EmplaceBack();
     inDesiredStatus->mNodes.Back().mNodeID = "node1";
-    inDesiredStatus->mNodes.Back().mState  = DesiredNodeStateEnum::eProvisioned;
+    inDesiredStatus->mNodes.Back().mState  = DesiredNodeStateEnum::eAttached;
     inDesiredStatus->mNodes.EmplaceBack();
     inDesiredStatus->mNodes.Back().mNodeID = "node2";
     inDesiredStatus->mNodes.Back().mState  = DesiredNodeStateEnum::ePaused;
