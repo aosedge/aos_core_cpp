@@ -8,6 +8,7 @@
 #define AOS_SM_UTILS_ITF_SYSTEMDCONN_HPP_
 
 #include <string>
+#include <sys/types.h>
 #include <vector>
 
 #include <core/common/tools/error.hpp>
@@ -62,6 +63,17 @@ struct UnitStatus {
 };
 
 /**
+ * Transient scope unit, which takes over already running processes.
+ */
+struct TransientScope {
+    std::string        mName;
+    std::string        mDescription;
+    std::string        mSlice;
+    std::vector<pid_t> mPIDs;
+    Optional<int>      mKillSignal;
+};
+
+/**
  * Systemd dbus connection interface.
  */
 class SystemdConnItf {
@@ -112,6 +124,15 @@ public:
      * @return Error.
      */
     virtual Error ResetFailedUnit(const std::string& name) = 0;
+
+    /**
+     * Starts a transient scope unit with the given processes moved into it, and waits until it's started.
+     *
+     * @param scope scope to start.
+     * @param timeout timeout.
+     * @return Error.
+     */
+    virtual Error StartTransientScope(const TransientScope& scope, const Duration& timeout) = 0;
 };
 
 } // namespace aos::sm::utils

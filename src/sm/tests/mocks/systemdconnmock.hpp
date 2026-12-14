@@ -20,6 +20,7 @@ public:
     MOCK_METHOD(Error, StartUnit, (const std::string&, const std::string&, const Duration&), (override));
     MOCK_METHOD(Error, StopUnit, (const std::string&, const std::string&, const Duration&), (override));
     MOCK_METHOD(Error, ResetFailedUnit, (const std::string&), (override));
+    MOCK_METHOD(Error, StartTransientScope, (const TransientScope&, const Duration&), (override));
 };
 
 } // namespace aos::sm::utils

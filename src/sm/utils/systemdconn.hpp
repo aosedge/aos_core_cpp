@@ -73,11 +73,21 @@ public:
      */
     Error ResetFailedUnit(const std::string& name) override;
 
+    /**
+     * Starts a transient scope unit with the given processes moved into it, and waits until it's started.
+     *
+     * @param scope scope to start.
+     * @param timeout timeout.
+     * @return Error.
+     */
+    Error StartTransientScope(const TransientScope& scope, const Duration& timeout) override;
+
 private:
     static constexpr auto cDestination   = "org.freedesktop.systemd1";
     static constexpr auto cPath          = "/org/freedesktop/systemd1";
     static constexpr auto cInterface     = "org.freedesktop.systemd1.Manager";
     static constexpr auto cNoSuchUnitErr = "org.freedesktop.systemd1.NoSuchUnit";
+    static constexpr auto cUnitExistsErr = "org.freedesktop.systemd1.UnitExists";
     static constexpr auto cMaxRetries    = 3;
     static constexpr auto cRetryDelay    = Time::cMilliseconds * 100;
 
