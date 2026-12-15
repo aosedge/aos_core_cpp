@@ -279,6 +279,37 @@ TEST_F(PBConvertSMTest, ConvertInstanceStatusFromProto)
     EXPECT_EQ(aosStatus.mEnvVarsStatuses[1].mName, String("VAR2"));
     EXPECT_FALSE(aosStatus.mEnvVarsStatuses[1].mError.IsNone());
     EXPECT_EQ(aosStatus.mEnvVarsStatuses[1].mError.Value(), ErrorEnum::eFailed);
+
+    // Node ID of the status takes precedence over the source node ID.
+    grpcStatus.set_node_id("node2");
+
+    err = ConvertFromProto(grpcStatus, String("node1"), aosStatus);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    EXPECT_EQ(aosStatus.mNodeID, String("node2"));
+}
+
+TEST_F(PBConvertSMTest, ConvertInstanceStatusToProto)
+{
+    InstanceStatus aosStatus;
+
+    aosStatus.mItemID  = "service1";
+    aosStatus.mVersion = "1.0.0";
+    aosStatus.mNodeID  = "node1";
+    aosStatus.mState   = InstanceStateEnum::eActive;
+
+    servicemanager::v5::InstanceStatus grpcStatus;
+
+    ConvertToProto(aosStatus, grpcStatus);
+
+    EXPECT_EQ(grpcStatus.instance().item_id(), "service1");
+    EXPECT_EQ(grpcStatus.node_id(), "node1");
+    EXPECT_EQ(grpcStatus.state(), "active");
+
+    InstanceStatus result;
+
+    ASSERT_TRUE(ConvertFromProto(grpcStatus, String("other"), result).IsNone());
+    EXPECT_EQ(result, aosStatus);
 }
 
 TEST_F(PBConvertSMTest, ConvertAverageMonitoringFromProto)

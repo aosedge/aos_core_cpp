@@ -891,7 +891,7 @@ Error ConvertFromProto(const servicemanager::v5::InstanceStatus& src, const Stri
     static_cast<InstanceIdent&>(dst) = pbconvert::ConvertToAos(src.instance());
     dst.mPersistent                  = src.persistent();
 
-    if (auto err = dst.mNodeID.Assign(nodeID.CStr()); !err.IsNone()) {
+    if (auto err = dst.mNodeID.Assign(src.node_id().empty() ? nodeID.CStr() : src.node_id().c_str()); !err.IsNone()) {
         return AOS_ERROR_WRAP(err);
     }
 
@@ -1031,6 +1031,7 @@ void ConvertToProto(const InstanceStatus& src, servicemanager::v5::InstanceStatu
 
     dst.set_state(src.mState.ToString().CStr());
     dst.mutable_error()->CopyFrom(ConvertAosErrorToProto(src.mError));
+    dst.set_node_id(src.mNodeID.CStr());
 }
 
 void ConvertToProto(const MonitoringData& src, servicemanager::v5::MonitoringData& dst)
