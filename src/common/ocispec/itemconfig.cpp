@@ -446,6 +446,45 @@ Poco::JSON::Object AlertRulesToJSON(const AlertRules& rules)
     return object;
 }
 
+void RuntimeDependencyFromJSON(
+    const utils::CaseInsensitiveObjectWrapper& object, aos::oci::RuntimeDependency& dependency)
+{
+    // The identifier has the <type>:<codename> format, where the codename is the item ID.
+    const auto identifier = object.GetValue<std::string>("identifier");
+    const auto separator  = identifier.find(':');
+
+    if (separator == std::string::npos || separator == identifier.size() - 1) {
+        AOS_ERROR_THROW(ErrorEnum::eInvalidArgument, "runtime dependency identifier parsing error");
+    }
+
+    auto err = dependency.mType.FromString(identifier.substr(0, separator).c_str());
+    AOS_ERROR_CHECK_AND_THROW(err, "runtime dependency identifier type parsing error");
+
+    err = dependency.mItemID.Assign(identifier.substr(separator + 1).c_str());
+    AOS_ERROR_CHECK_AND_THROW(err, "runtime dependency identifier codename parsing error");
+
+    err = dependency.mVersions.Assign(object.GetValue<std::string>("versions").c_str());
+    AOS_ERROR_CHECK_AND_THROW(err, "runtime dependency versions parsing error");
+
+    dependency.mAllowPrerelease = object.GetValue<bool>("allowPrerelease");
+
+    err = dependency.mCondition.FromString(object.GetValue<std::string>("condition").c_str());
+    AOS_ERROR_CHECK_AND_THROW(err, "runtime dependency condition parsing error");
+}
+
+Poco::JSON::Object RuntimeDependencyToJSON(const aos::oci::RuntimeDependency& dependency)
+{
+    Poco::JSON::Object object {Poco::JSON_PRESERVE_KEY_ORDER};
+
+    object.set(
+        "identifier", std::string(dependency.mType.ToString().CStr()).append(":").append(dependency.mItemID.CStr()));
+    object.set("versions", dependency.mVersions.CStr());
+    object.set("allowPrerelease", dependency.mAllowPrerelease);
+    object.set("condition", dependency.mCondition.ToString().CStr());
+
+    return object;
+}
+
 } // namespace
 
 /***********************************************************************************************************************
@@ -531,6 +570,15 @@ Error OCISpec::LoadItemConfig(const String& path, aos::oci::ItemConfig& itemConf
         if (wrapper.Has("alertRules")) {
             itemConfig.mAlertRules.SetValue(AlertRulesFromJSON(wrapper.GetObject("alertRules")));
         }
+
+        common::utils::ForEach(wrapper, "runtimesDeps", [&](const auto& depVar) {
+            if (auto err = itemConfig.mRuntimesDeps.EmplaceBack(); !err.IsNone()) {
+                AOS_ERROR_CHECK_AND_THROW(err, "runtimesDeps parsing error");
+            }
+
+            RuntimeDependencyFromJSON(
+                common::utils::CaseInsensitiveObjectWrapper(depVar), itemConfig.mRuntimesDeps.Back());
+        });
     } catch (const std::exception& e) {
         return AOS_ERROR_WRAP(utils::ToAosError(e));
     }
@@ -599,6 +647,10 @@ Error OCISpec::SaveItemConfig(const String& path, const aos::oci::ItemConfig& it
 
         if (itemConfig.mAlertRules.HasValue()) {
             object->set("alertRules", AlertRulesToJSON(itemConfig.mAlertRules.GetValue()));
+        }
+
+        if (!itemConfig.mRuntimesDeps.IsEmpty()) {
+            object->set("runtimesDeps", common::utils::ToJsonArray(itemConfig.mRuntimesDeps, RuntimeDependencyToJSON));
         }
 
         err = utils::WriteJsonToFile(object, path.CStr());
