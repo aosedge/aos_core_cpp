@@ -4,10 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <chrono>
 #include <csignal>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <unistd.h>
@@ -122,6 +125,36 @@ TEST_F(DNSNameTest, CreateServerSamePointerOnRepeat)
     EXPECT_EQ(first, second);
 }
 
+TEST_F(DNSNameTest, CreateServerConcurrentSpawnsOnce)
+{
+    constexpr auto cNumThreads = 8;
+
+    // The sleep widens the window in which the other threads would spawn their own dnsmasq without the lock.
+    EXPECT_CALL(mSpawner, Spawn(_, _)).WillOnce(InvokeWithoutArgs([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        return RetWithError<Poco::Process::PID> {cSpawnedPID, ErrorEnum::eNone};
+    }));
+
+    std::vector<DNSServerItf*> handles(cNumThreads);
+    std::vector<Error>         errs(cNumThreads);
+    std::vector<std::thread>   threads;
+
+    for (auto i = 0; i < cNumThreads; ++i) {
+        threads.emplace_back([&, i] { Tie(handles[i], errs[i]) = mName.CreateServer("net1", MakeParams()); });
+    }
+
+    for (auto& thread : threads) {
+        thread.join();
+    }
+
+    for (auto i = 0; i < cNumThreads; ++i) {
+        ASSERT_TRUE(errs[i].IsNone()) << "thread " << i;
+        EXPECT_NE(handles[i], nullptr);
+        EXPECT_EQ(handles[i], handles[0]);
+    }
+}
+
 TEST_F(DNSNameTest, CreateServerAdoptsAlivePidFile)
 {
     const auto storageDir = mRoot / "net1";
@@ -218,4 +251,154 @@ TEST_F(DNSNameTest, RemoveServerAbsentIsNoOp)
 {
     // StrictMock asserts zero spawner interaction.
     EXPECT_TRUE(mName.RemoveServer("nope").IsNone());
+}
+
+TEST_F(DNSNameTest, CreateServerSlowSpawnDoesNotBlockOtherNetwork)
+{
+    std::promise<void> net1InSpawn;
+    std::promise<void> net2Created;
+    auto               net2CreatedFuture = net2Created.get_future();
+
+    // net1 spawn completes only after net2 is created: with one lock for all networks net2 waits for net1, and the
+    // wait below times out.
+    EXPECT_CALL(mSpawner, Spawn(_, Contains(HasSubstr("/net1/"))))
+        .WillOnce(InvokeWithoutArgs([&net1InSpawn, &net2CreatedFuture] {
+            net1InSpawn.set_value();
+
+            const auto status = net2CreatedFuture.wait_for(std::chrono::seconds(5));
+
+            EXPECT_EQ(status, std::future_status::ready) << "net2 creation blocked by net1 spawn";
+
+            return RetWithError<Poco::Process::PID> {cSpawnedPID, ErrorEnum::eNone};
+        }));
+    EXPECT_CALL(mSpawner, Spawn(_, Contains(HasSubstr("/net2/"))))
+        .WillOnce(Return(RetWithError<Poco::Process::PID> {cRespawnPID, ErrorEnum::eNone}));
+
+    RetWithError<DNSServerItf*> net1Result {nullptr};
+
+    std::thread net1Thread([&] { net1Result = mName.CreateServer("net1", MakeParams()); });
+
+    // net1 holds its lock inside the spawn from here until net2 is created.
+    net1InSpawn.get_future().wait();
+
+    auto [net2Handle, net2Err] = mName.CreateServer("net2", MakeParams());
+
+    net2Created.set_value();
+    net1Thread.join();
+
+    ASSERT_TRUE(net2Err.IsNone());
+    EXPECT_NE(net2Handle, nullptr);
+    ASSERT_TRUE(net1Result.mError.IsNone());
+    EXPECT_NE(net1Result.mValue, nullptr);
+    EXPECT_NE(net1Result.mValue, net2Handle);
+}
+
+TEST_F(DNSNameTest, CreateServerDuringRemoveSpawnsFresh)
+{
+    const auto storageDir = mRoot / "net1";
+
+    EXPECT_CALL(mSpawner, Spawn(_, _))
+        .WillOnce(Return(RetWithError<Poco::Process::PID> {cSpawnedPID, ErrorEnum::eNone}))
+        .WillOnce(Return(RetWithError<Poco::Process::PID> {cRespawnPID, ErrorEnum::eNone}));
+
+    auto [first, errFirst] = mName.CreateServer("net1", MakeParams());
+
+    ASSERT_TRUE(errFirst.IsNone());
+
+    std::promise<void> killStarted;
+
+    // The slow kill keeps RemoveServer() inside its critical section while CreateServer() for the same network runs.
+    EXPECT_CALL(mSpawner, Kill(cSpawnedPID)).WillOnce(InvokeWithoutArgs([&killStarted] {
+        killStarted.set_value();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        return Error(ErrorEnum::eNone);
+    }));
+
+    Error removeErr;
+
+    std::thread removeThread([&] { removeErr = mName.RemoveServer("net1"); });
+
+    killStarted.get_future().wait();
+
+    auto [second, errSecond] = mName.CreateServer("net1", MakeParams());
+
+    removeThread.join();
+
+    ASSERT_TRUE(removeErr.IsNone());
+    ASSERT_TRUE(errSecond.IsNone());
+    EXPECT_NE(second, nullptr);
+    // The new dnsmasq storage dir must survive the wipe of the removed one.
+    EXPECT_TRUE(std::filesystem::exists(storageDir));
+
+    EXPECT_CALL(mSpawner, Kill(cRespawnPID)).WillOnce(Return(ErrorEnum::eNone));
+
+    EXPECT_TRUE(mName.RemoveServer("net1").IsNone());
+}
+
+TEST_F(DNSNameTest, CreateServerRetriesAfterSpawnFailure)
+{
+    EXPECT_CALL(mSpawner, Spawn(_, _))
+        .WillOnce(Return(RetWithError<Poco::Process::PID> {0, ErrorEnum::eFailed}))
+        .WillOnce(Return(RetWithError<Poco::Process::PID> {cSpawnedPID, ErrorEnum::eNone}));
+
+    auto [failed, errFailed] = mName.CreateServer("net1", MakeParams());
+
+    EXPECT_FALSE(errFailed.IsNone());
+    EXPECT_EQ(failed, nullptr);
+
+    auto [handle, err] = mName.CreateServer("net1", MakeParams());
+
+    ASSERT_TRUE(err.IsNone());
+    EXPECT_NE(handle, nullptr);
+
+    // The entry left by the failed call has no dnsmasq to kill: removing it after success kills only the new one.
+    EXPECT_CALL(mSpawner, Kill(cSpawnedPID)).WillOnce(Return(ErrorEnum::eNone));
+
+    EXPECT_TRUE(mName.RemoveServer("net1").IsNone());
+}
+
+TEST_F(DNSNameTest, RemoveServerAfterFailedCreateIsNoOp)
+{
+    EXPECT_CALL(mSpawner, Spawn(_, _)).WillOnce(Return(RetWithError<Poco::Process::PID> {0, ErrorEnum::eFailed}));
+
+    EXPECT_FALSE(mName.CreateServer("net1", MakeParams()).mError.IsNone());
+    EXPECT_FALSE(std::filesystem::exists(mRoot / "net1"));
+
+    // StrictMock: no Kill() for a network whose dnsmasq never started.
+    EXPECT_TRUE(mName.RemoveServer("net1").IsNone());
+}
+
+TEST_F(DNSNameTest, RemoveOrphansKeepsRunningServers)
+{
+    const auto storageDir = mRoot / "net1";
+
+    EXPECT_CALL(mSpawner, Spawn(_, _))
+        .WillOnce(Return(RetWithError<Poco::Process::PID> {cSpawnedPID, ErrorEnum::eNone}));
+
+    ASSERT_TRUE(mName.CreateServer("net1", MakeParams()).mError.IsNone());
+
+    StaticArray<StaticString<cIDLen>, cMaxNumOwners> known;
+
+    // StrictMock: no Kill() for the running server although it is not in the known list.
+    EXPECT_TRUE(mName.RemoveOrphans(known).IsNone());
+    EXPECT_TRUE(std::filesystem::exists(storageDir));
+}
+
+TEST_F(DNSNameTest, RemoveServerKillFailureStillWipesAndForgets)
+{
+    const auto storageDir = mRoot / "net1";
+
+    EXPECT_CALL(mSpawner, Spawn(_, _))
+        .WillOnce(Return(RetWithError<Poco::Process::PID> {cSpawnedPID, ErrorEnum::eNone}));
+
+    ASSERT_TRUE(mName.CreateServer("net1", MakeParams()).mError.IsNone());
+
+    EXPECT_CALL(mSpawner, Kill(cSpawnedPID)).WillOnce(Return(ErrorEnum::eFailed));
+
+    EXPECT_FALSE(mName.RemoveServer("net1").IsNone());
+    EXPECT_FALSE(std::filesystem::exists(storageDir));
+
+    // StrictMock: the server is forgotten, a second remove does not kill again.
+    EXPECT_TRUE(mName.RemoveServer("net1").IsNone());
 }

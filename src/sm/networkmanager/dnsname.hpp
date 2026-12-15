@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,9 @@
 namespace aos::sm::networkmanager {
 
 /**
- * DNS name factory: owns one dnsmasq process per network.
+ * DNS name factory: owns one dnsmasq process per network. Thread-safe: instances on the same network start in
+ * parallel and may create its server at the same time. Each network has its own lock, so a slow spawn or kill of
+ * one network's dnsmasq does not delay the others.
  */
 class DNSName : public DNSNameItf, private NonCopyable {
 public:
@@ -56,7 +59,8 @@ public:
     RetWithError<DNSServerItf*> CreateServer(const String& networkID, const DNSServerParams& params) override;
 
     /**
-     * Tears down the DNS server for a network.
+     * Tears down the DNS server for a network. The handle CreateServer() returned for it is invalid afterwards: the
+     * caller must ensure nothing uses it anymore.
      *
      * @param networkID network id.
      * @return Error.
@@ -69,9 +73,15 @@ private:
     static constexpr auto cHostsFileName = "addnhosts";
 
     struct Entry {
+        std::mutex                 mMutex;
         Poco::Process::PID         mPID {};
         std::unique_ptr<DNSServer> mServer;
     };
+
+    std::shared_ptr<Entry>      GetOrAddEntry(const std::string& networkID);
+    void                        EraseEntry(const std::string& networkID);
+    bool                        IsCurrentEntry(const std::string& networkID, const std::shared_ptr<Entry>& entry);
+    RetWithError<DNSServerItf*> StartServer(const std::string& networkID, const DNSServerParams& params, Entry& entry);
 
     std::string                      StorageDirFor(const std::string& networkID) const;
     Error                            EnsureStorageDir(const std::string& dir) const;
@@ -80,9 +90,12 @@ private:
     RetWithError<Poco::Process::PID> ReadPidFile(const std::string& storageDir) const;
     bool                             IsDnsmasq(Poco::Process::PID pid, const std::string& storageDir) const;
 
-    std::string                               mDNSStoragePath;
-    aos::common::process::ProcessSpawnerItf*  mSpawner {};
-    std::map<std::string, Entry, std::less<>> mServers;
+    std::string                                                mDNSStoragePath;
+    aos::common::process::ProcessSpawnerItf*                   mSpawner {};
+    std::map<std::string, std::shared_ptr<Entry>, std::less<>> mServers;
+    // Guards mServers only, never held while a network's dnsmasq is spawned or killed, except by RemoveOrphans() at
+    // start. Taken after an entry's mutex, never before it.
+    std::mutex mMutex;
 };
 
 } // namespace aos::sm::networkmanager

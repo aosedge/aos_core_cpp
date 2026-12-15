@@ -48,6 +48,16 @@ Error DNSName::RemoveOrphans(const Array<StaticString<cIDLen>>& knownNetworkIDs)
         (void)known.emplace(id.CStr());
     }
 
+    // Held for the whole scan: CreateServer() takes it to add its entry before it creates the storage dir, so a server
+    // created meanwhile is either in the known set or its dir is not there yet. Runs once at start, so holding it
+    // while orphans are killed delays nothing.
+    std::lock_guard lock {mMutex};
+
+    // Servers this factory runs are never orphans.
+    for (const auto& [nid, _] : mServers) {
+        (void)known.emplace(nid);
+    }
+
     std::error_code ec;
 
     for (const auto& entry : std::filesystem::directory_iterator(mDNSStoragePath, ec)) {
@@ -89,11 +99,115 @@ RetWithError<DNSServerItf*> DNSName::CreateServer(const String& networkID, const
     LOG_DBG() << "Create DNS server" << Log::Field("networkID", networkID) << Log::Field("bridgeIP", params.mBridgeIP)
               << Log::Field("bridgeIfName", params.mBridgeIfName);
 
-    if (auto it = mServers.find(nidStr); it != mServers.end()) {
-        return {it->second.mServer.get(), ErrorEnum::eNone};
+    while (true) {
+        auto entry = GetOrAddEntry(nidStr);
+
+        // Held until the server is in the entry: a concurrent call for the same network must get this server, not
+        // spawn another dnsmasq.
+        std::lock_guard entryLock {entry->mMutex};
+
+        // RemoveServer() dropped the entry while this call waited for it: retry with a fresh one.
+        if (!IsCurrentEntry(nidStr, entry)) {
+            continue;
+        }
+
+        if (entry->mServer) {
+            return {entry->mServer.get(), ErrorEnum::eNone};
+        }
+
+        auto result = StartServer(nidStr, params, *entry);
+        if (!result.mError.IsNone()) {
+            // Callers waiting for this entry see it is gone and retry with a fresh one.
+            EraseEntry(nidStr);
+        }
+
+        return result;
+    }
+}
+
+Error DNSName::RemoveServer(const String& networkID)
+{
+    LOG_DBG() << "Remove DNS server" << Log::Field("networkID", networkID);
+
+    const std::string nidStr = networkID.CStr();
+
+    std::shared_ptr<Entry> entry;
+
+    {
+        std::lock_guard lock {mMutex};
+
+        auto it = mServers.find(nidStr);
+        if (it == mServers.end()) {
+            return ErrorEnum::eNone;
+        }
+
+        entry = it->second;
     }
 
-    const auto storageDir = StorageDirFor(nidStr);
+    // Waits for a CreateServer() of this network in progress. The entry stays in mServers until dnsmasq is killed and
+    // its dir wiped, so a concurrent CreateServer() waits here instead of spawning into the dir being wiped.
+    std::lock_guard entryLock {entry->mMutex};
+
+    if (!IsCurrentEntry(nidStr, entry)) {
+        return ErrorEnum::eNone;
+    }
+
+    Error err;
+
+    if (entry->mServer) {
+        const auto pid = entry->mPID;
+
+        entry->mServer.reset();
+
+        if (auto kerr = mSpawner->Kill(pid); !kerr.IsNone()) {
+            LOG_ERR() << "Failed to kill dnsmasq" << Log::Field(kerr);
+            err = AOS_ERROR_WRAP(kerr);
+        }
+
+        WipeStorageDir(StorageDirFor(nidStr));
+    }
+
+    EraseEntry(nidStr);
+
+    return err;
+}
+
+/***********************************************************************************************************************
+ * Private
+ **********************************************************************************************************************/
+
+std::shared_ptr<DNSName::Entry> DNSName::GetOrAddEntry(const std::string& networkID)
+{
+    std::lock_guard lock {mMutex};
+
+    auto [it, _] = mServers.try_emplace(networkID, nullptr);
+    if (!it->second) {
+        it->second = std::make_shared<Entry>();
+    }
+
+    return it->second;
+}
+
+void DNSName::EraseEntry(const std::string& networkID)
+{
+    std::lock_guard lock {mMutex};
+
+    (void)mServers.erase(networkID);
+}
+
+bool DNSName::IsCurrentEntry(const std::string& networkID, const std::shared_ptr<Entry>& entry)
+{
+    std::lock_guard lock {mMutex};
+
+    auto it = mServers.find(networkID);
+
+    return it != mServers.end() && it->second == entry;
+}
+
+RetWithError<DNSServerItf*> DNSName::StartServer(
+    const std::string& networkID, const DNSServerParams& params, Entry& entry)
+{
+    const auto storageDir = StorageDirFor(networkID);
 
     if (auto err = EnsureStorageDir(storageDir); !err.IsNone()) {
         return {nullptr, err};
@@ -104,13 +218,15 @@ RetWithError<DNSServerItf*> DNSName::CreateServer(const String& networkID, const
     auto [existingPID, readErr] = ReadPidFile(storageDir);
 
     if (readErr.IsNone() && mSpawner->IsAlive(existingPID) && IsDnsmasq(existingPID, storageDir)) {
-        LOG_INF() << "Adopt running dnsmasq" << Log::Field("networkID", nidStr.c_str())
+        LOG_INF() << "Adopt running dnsmasq" << Log::Field("networkID", networkID.c_str())
                   << Log::Field("pid", existingPID);
 
         pid = existingPID;
     } else {
         auto [newPID, spawnErr] = mSpawner->Spawn(cDnsmasqBinary, BuildArgs(storageDir, params));
         if (!spawnErr.IsNone()) {
+            WipeStorageDir(storageDir);
+
             return {nullptr, AOS_ERROR_WRAP(spawnErr)};
         }
 
@@ -131,51 +247,17 @@ RetWithError<DNSServerItf*> DNSName::CreateServer(const String& networkID, const
         WipeStorageDir(storageDir);
     });
 
-    Entry entry;
+    auto server = std::make_unique<DNSServer>();
 
-    entry.mPID    = pid;
-    entry.mServer = std::make_unique<DNSServer>();
-
-    if (err = entry.mServer->Init(nidStr, storageDir, *mSpawner, pid); !err.IsNone()) {
+    if (err = server->Init(networkID, storageDir, *mSpawner, pid); !err.IsNone()) {
         return {nullptr, err};
     }
 
-    DNSServerItf* handle = entry.mServer.get();
+    entry.mPID    = pid;
+    entry.mServer = std::move(server);
 
-    (void)mServers.try_emplace(nidStr, std::move(entry));
-
-    return {handle, ErrorEnum::eNone};
+    return {entry.mServer.get(), ErrorEnum::eNone};
 }
-
-Error DNSName::RemoveServer(const String& networkID)
-{
-    LOG_DBG() << "Remove DNS server" << Log::Field("networkID", networkID);
-
-    auto it = mServers.find(networkID.CStr());
-    if (it == mServers.end()) {
-        return ErrorEnum::eNone;
-    }
-
-    const auto pid        = it->second.mPID;
-    const auto storageDir = StorageDirFor(networkID.CStr());
-
-    (void)mServers.erase(it);
-
-    Error err;
-
-    if (auto kerr = mSpawner->Kill(pid); !kerr.IsNone()) {
-        LOG_ERR() << "Failed to kill dnsmasq" << Log::Field(kerr);
-        err = AOS_ERROR_WRAP(kerr);
-    }
-
-    WipeStorageDir(storageDir);
-
-    return err;
-}
-
-/***********************************************************************************************************************
- * Private
- **********************************************************************************************************************/
 
 std::string DNSName::StorageDirFor(const std::string& networkID) const
 {
