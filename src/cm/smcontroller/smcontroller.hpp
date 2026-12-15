@@ -23,6 +23,7 @@
 #include <core/cm/nodeinfoprovider/itf/sminforeceiver.hpp>
 #include <core/cm/smcontroller/itf/logprovider.hpp>
 #include <core/cm/smcontroller/itf/smcontroller.hpp>
+#include <core/cm/statushandler/itf/sender.hpp>
 #include <core/cm/unitconfig/itf/nodeconfighandler.hpp>
 #include <core/common/cloudconnection/itf/cloudconnection.hpp>
 #include <core/common/crypto/itf/certloader.hpp>
@@ -43,6 +44,7 @@ namespace aos::cm::smcontroller {
  * Service Manager Controller.
  */
 class SMController : public SMControllerItf,
+                     public statushandler::SenderItf,
                      public aos::networkmanager::PendingUpdateHandlerItf,
                      private cloudconnection::ConnectionListenerItf,
                      private NodeConnectionStatusListenerItf,
@@ -73,8 +75,9 @@ public:
     Error Init(const Config& config, cloudconnection::CloudConnectionItf& cloudConnection,
         aos::iamclient::CertProviderItf& certProvider, crypto::CertLoaderItf& certLoader,
         crypto::x509::ProviderItf& cryptoProvider, common::imagemanager::BlobInfoProviderItf& blobInfoProvider,
-        alerts::ReceiverItf& alertsReceiver, SenderItf& logSender, launcher::SenderItf& envVarsStatusSender,
-        monitoring::ReceiverItf& monitoringReceiver, launcher::InstanceStatusReceiverItf& instanceStatusReceiver,
+        alerts::ReceiverItf& alertsReceiver, smcontroller::SenderItf& logSender,
+        launcher::SenderItf& envVarsStatusSender, monitoring::ReceiverItf& monitoringReceiver,
+        launcher::InstanceStatusReceiverItf& instanceStatusReceiver,
         nodeinfoprovider::SMInfoReceiverItf& smInfoReceiver, aos::networkmanager::NetworkProviderItf& networkProvider,
         cm::networkmanager::UpdateSubscriptionListenerItf& updateSubscriptionListener, bool insecureConn = false);
 
@@ -184,6 +187,28 @@ public:
      */
     void OnUnitNetworksUpdate(const String& nodeID, const Array<StaticString<cIDLen>>& networkIDs) override;
 
+    //
+    // statushandler::SenderItf interface methods
+    //
+
+    /**
+     * Sends instance status to node.
+     *
+     * @param nodeID destination node ID.
+     * @param status instance status.
+     * @return Error.
+     */
+    Error SendInstanceStatus(const String& nodeID, const InstanceStatus& status) override;
+
+    /**
+     * Sends instances statuses of other nodes to node.
+     *
+     * @param nodeID destination node ID.
+     * @param statuses instances statuses.
+     * @return Error.
+     */
+    Error SendOtherNodesInstancesStatuses(const String& nodeID, const Array<InstanceStatus>& statuses) override;
+
 private:
     static constexpr Duration cReconnectRetryTimeout = Time::cSeconds * 10;
 
@@ -260,7 +285,7 @@ private:
     aos::iamclient::CertProviderItf*                   mCertProvider {};
     common::imagemanager::BlobInfoProviderItf*         mBlobInfoProvider {};
     alerts::ReceiverItf*                               mAlertsReceiver {};
-    SenderItf*                                         mLogSender {};
+    smcontroller::SenderItf*                           mLogSender {};
     launcher::SenderItf*                               mEnvVarsStatusSender {};
     monitoring::ReceiverItf*                           mMonitoringReceiver {};
     launcher::InstanceStatusReceiverItf*               mInstanceStatusReceiver {};

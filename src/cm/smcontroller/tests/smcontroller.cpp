@@ -599,18 +599,101 @@ TEST_F(SMControllerTest, InstanceStatusesReceived)
     // 3) Send instance status
     auto instanceIdent = CreateInstanceIdent("service1", "subject1", 0);
 
-    err = client.SendUpdateInstancesStatus(instanceIdent, InstanceStateEnum::eActivating);
+    err = client.SendInstanceStatus(instanceIdent, InstanceStateEnum::eActivating);
     ASSERT_TRUE(err.IsNone()) << err.Message();
 
     // 4) Wait for instance status
     err = mInstanceStatusReceiver.WaitInstanceStatus(cMainNodeID, instanceIdent);
     EXPECT_TRUE(err.IsNone()) << err.Message();
 
+    // Instance status of other node is rejected
+    auto otherInstanceIdent = CreateInstanceIdent("service2", "subject1", 0);
+
+    err = client.SendInstanceStatus(otherInstanceIdent, InstanceStateEnum::eActivating, cSecondaryNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mInstanceStatusReceiver.WaitInstanceStatus(cSecondaryNodeID, otherInstanceIdent);
+    EXPECT_FALSE(err.IsNone());
+
     // 5) Stop client
     err = client.Stop();
     ASSERT_TRUE(err.IsNone()) << err.Message();
 
     // 6) Wait for disconnect
+    err = mSMInfoReceiver.WaitDisconnect(cMainNodeID);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+}
+
+TEST_F(SMControllerTest, SendInstancesStatuses)
+{
+    // 1) Start client
+    SMClientStub client;
+
+    auto err = client.Init(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.Start(mConfig.mCMServerURL);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    // 2) Wait for SM info
+    err = mSMInfoReceiver.WaitSMInfo(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    // 3) Send other nodes instances statuses
+    auto statuses = std::make_unique<StaticArray<InstanceStatus, 2>>();
+
+    ASSERT_TRUE(statuses->EmplaceBack().IsNone());
+    static_cast<InstanceIdent&>(statuses->Back()) = CreateInstanceIdent("service1", "subject1", 0);
+    statuses->Back().mNodeID                      = cSecondaryNodeID;
+    statuses->Back().mState                       = InstanceStateEnum::eActive;
+
+    ASSERT_TRUE(statuses->EmplaceBack().IsNone());
+    static_cast<InstanceIdent&>(statuses->Back()) = CreateInstanceIdent("service2", "subject1", 0);
+    statuses->Back().mState                       = InstanceStateEnum::eFailed;
+
+    err = mSMController.SendOtherNodesInstancesStatuses(cMainNodeID, *statuses);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    servicemanager::v5::OtherNodeInstancesStatuses otherStatuses;
+
+    err = client.WaitOtherNodeInstancesStatuses(otherStatuses);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    ASSERT_EQ(otherStatuses.instances_size(), 2);
+    EXPECT_EQ(otherStatuses.instances(0).instance().item_id(), "service1");
+    EXPECT_EQ(otherStatuses.instances(0).node_id(), cSecondaryNodeID);
+    EXPECT_EQ(otherStatuses.instances(0).state(), "active");
+    EXPECT_EQ(otherStatuses.instances(1).instance().item_id(), "service2");
+    EXPECT_TRUE(otherStatuses.instances(1).node_id().empty());
+    EXPECT_EQ(otherStatuses.instances(1).state(), "failed");
+
+    // 4) Send single instance status
+    statuses->Back().mState = InstanceStateEnum::eActive;
+
+    err = mSMController.SendInstanceStatus(cMainNodeID, statuses->Back());
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    std::vector<servicemanager::v5::InstanceStatus> received;
+
+    err = client.WaitInstanceStatuses(1, received);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    ASSERT_EQ(received.size(), 1);
+    EXPECT_EQ(received[0].instance().item_id(), "service2");
+    EXPECT_EQ(received[0].state(), "active");
+
+    // 5) Unknown node
+    err = mSMController.SendInstanceStatus(cSecondaryNodeID, statuses->Back());
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << err.Message();
+
+    err = mSMController.SendOtherNodesInstancesStatuses(cSecondaryNodeID, *statuses);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << err.Message();
+
+    // 6) Stop client
+    err = client.Stop();
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    // 7) Wait for disconnect
     err = mSMInfoReceiver.WaitDisconnect(cMainNodeID);
     EXPECT_TRUE(err.IsNone()) << err.Message();
 }

@@ -159,6 +159,22 @@ public:
     Error GetAverageMonitoring(aos::monitoring::NodeMonitoringData& monitoring);
 
     /**
+     * Sends instance status of other node.
+     *
+     * @param status instance status.
+     * @return Error code.
+     */
+    Error SendInstanceStatus(const InstanceStatus& status);
+
+    /**
+     * Sends instances statuses of other nodes.
+     *
+     * @param statuses instances statuses.
+     * @return Error code.
+     */
+    Error SendOtherNodesInstancesStatuses(const Array<InstanceStatus>& statuses);
+
+    /**
      * Handles cloud connected event.
      */
     void OnConnect();
@@ -184,7 +200,7 @@ private:
     void ProcessMessages();
 
     Error ProcessSMInfo(const servicemanager::v5::SMInfo& smInfo);
-    Error ProcessUpdateInstancesStatus(const servicemanager::v5::UpdateInstancesStatus& status);
+    Error ProcessInstanceStatus(const servicemanager::v5::InstanceStatus& status);
     Error ProcessNodeInstancesStatus(const servicemanager::v5::NodeInstancesStatus& status);
     Error ProcessLogData(const servicemanager::v5::LogData& logData);
     Error ProcessInstantMonitoring(const servicemanager::v5::InstantMonitoring& monitoring);
