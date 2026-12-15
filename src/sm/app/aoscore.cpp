@@ -142,10 +142,15 @@ void AosCore::Init(const std::string& configFile)
         mImageHandler, mFileInfoProvider, mOCISpec, mPlatformFS, mAllocator);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize image manager");
 
+    // Initialize status handler
+
+    err = mStatusHandler.Init(mAllocator, nodeInfo->mNodeID, mSMClient);
+    AOS_ERROR_CHECK_AND_THROW(err, "can't initialize status handler");
+
     // Initialize launcher
 
-    err = mLauncher.Init(mAllocator, *runtimes, mImageManager, mImageManager, mSMClient, mDatabase, mOCISpec,
-        mImageManager, mSMClient, mNetworkManager, mInstanceIDProvider, mResourceManager);
+    err = mLauncher.Init(mAllocator, *runtimes, mImageManager, mImageManager, mStatusHandler, mStatusHandler, mDatabase,
+        mOCISpec, mImageManager, mSMClient, mNetworkManager, mInstanceIDProvider, mResourceManager);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize launcher");
 
     // Initialize node config handler
@@ -167,8 +172,8 @@ void AosCore::Init(const std::string& configFile)
     // Initialize SM client
 
     err = mSMClient.Init(mConfig.mSMClientConfig, nodeInfo->mNodeID.CStr(), mTLSCredentials, mIAMClient, mLauncher,
-        mResourceManager, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mLauncher, mJSONProvider,
-        mNetworkManager);
+        mResourceManager, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mLauncher, mStatusHandler,
+        mStatusHandler, mJSONProvider, mNetworkManager);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize SM client");
 
     // Initialize journalalerts
