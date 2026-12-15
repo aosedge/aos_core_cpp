@@ -1893,6 +1893,100 @@ TEST_F(SMClientTest, SyncNetworkState_SendsStateToServer)
     ASSERT_TRUE(err.IsNone()) << "Stop failed";
 }
 
+TEST_F(SMClientTest, CloudConnectionListenerMaySendThroughClient)
+{
+    auto server = std::make_unique<SMServiceStub>(GetConfig().mCMServerURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    auto runtimes  = CreateRuntimeInfos();
+    auto resources = CreateResourceInfos();
+    auto statuses  = CreateInstanceStatuses();
+
+    EXPECT_CALL(mTLSCredentials, GetTLSClientCredentials())
+        .WillRepeatedly(Return(aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {
+            grpc::InsecureChannelCredentials(), aos::ErrorEnum::eNone}));
+    EXPECT_CALL(mRuntimeInfoProvider, GetRuntimesInfos(_)).WillRepeatedly(Invoke([&runtimes](Array<RuntimeInfo>& out) {
+        for (const auto& item : *runtimes) {
+            out.PushBack(item);
+        }
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(mResourceInfoProvider, GetResourcesInfos(_))
+        .WillRepeatedly(Invoke([&resources](Array<ResourceInfo>& out) {
+            for (const auto& item : *resources) {
+                out.PushBack(item);
+            }
+            return ErrorEnum::eNone;
+        }));
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
+            for (const auto& item : *statuses) {
+                out.PushBack(item);
+            }
+            return ErrorEnum::eNone;
+        }));
+
+    EXPECT_CALL(*server, OnSMInfo(_)).Times(1);
+    EXPECT_CALL(*server, OnNodeInstancesStatus(_)).Times(1);
+    EXPECT_CALL(*server, OnInstanceStatus(_)).Times(1);
+
+    auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
+        mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
+    ASSERT_TRUE(err.IsNone());
+
+    // The launcher is a cloud connection listener, and it sends the instances statuses through the client.
+    struct TestConnectionListener : public aos::cloudconnection::ConnectionListenerItf {
+        explicit TestConnectionListener(sm::smclient::SMClient& client)
+            : mClient(client)
+        {
+        }
+
+        void OnConnect() override
+        {
+            InstanceStatus status;
+
+            static_cast<InstanceIdent&>(status)
+                = InstanceIdent {"service1", "1.0.0", "subject1", 0, UpdateItemTypeEnum::eService};
+            status.mState = InstanceStateEnum::eActive;
+
+            mSendErr = mClient.SendInstanceStatus(status);
+            mConnected.set_value();
+        }
+
+        void OnDisconnect() override { }
+
+        sm::smclient::SMClient& mClient;
+        Error                   mSendErr;
+        std::promise<void>      mConnected;
+    };
+
+    TestConnectionListener listener {*client};
+
+    err = client->SubscribeListener(listener);
+    ASSERT_TRUE(err.IsNone());
+
+    err = client->Start();
+    ASSERT_TRUE(err.IsNone());
+
+    server->WaitRegistered();
+    server->WaitSMInfo();
+    server->WaitNodeInstancesStatus();
+
+    server->SendConnectionStatus(smproto::ConnectionEnum::CONNECTED);
+
+    ASSERT_EQ(listener.mConnected.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_TRUE(listener.mSendErr.IsNone()) << listener.mSendErr.Message();
+
+    server->WaitInstanceStatus();
+
+    err = client->UnsubscribeListener(listener);
+    ASSERT_TRUE(err.IsNone());
+
+    err = client->Stop();
+    ASSERT_TRUE(err.IsNone()) << "Stop failed";
+}
+
 TEST_F(SMClientTest, SubscribeListener_NotifiesOnConnect)
 {
     auto server = std::make_unique<SMServiceStub>(GetConfig().mCMServerURL);

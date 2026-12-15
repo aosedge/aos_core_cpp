@@ -906,18 +906,27 @@ Error SMClient::ProcessGetAverageMonitoring()
 
 Error SMClient::ProcessConnectionStatus(const smproto::ConnectionStatus& status)
 {
-    std::lock_guard lock {mMutex};
+    std::vector<aos::cloudconnection::ConnectionListenerItf*> listeners;
+    bool                                                      connected {};
 
-    LOG_DBG() << "Process connection status" << Log::Field("status", status.cloud_status());
+    {
+        std::lock_guard lock {mMutex};
 
-    if (mConnectionStatus.has_value() && mConnectionStatus == status.cloud_status()) {
-        return ErrorEnum::eNone;
+        LOG_DBG() << "Process connection status" << Log::Field("status", status.cloud_status());
+
+        if (mConnectionStatus.has_value() && mConnectionStatus == status.cloud_status()) {
+            return ErrorEnum::eNone;
+        }
+
+        mConnectionStatus = status.cloud_status();
+        connected         = mConnectionStatus == servicemanager::v5::ConnectionEnum::CONNECTED;
+        listeners         = mConnectionListeners;
     }
 
-    mConnectionStatus = status.cloud_status();
-
-    for (auto* listener : mConnectionListeners) {
-        if (mConnectionStatus == servicemanager::v5::ConnectionEnum::CONNECTED) {
+    // The listeners are notified without the lock: they may send messages through this client, e.g. the launcher sends
+    // instances statuses under its lock.
+    for (auto* listener : listeners) {
+        if (connected) {
             listener->OnConnect();
         } else {
             listener->OnDisconnect();
