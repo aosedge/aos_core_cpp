@@ -234,7 +234,25 @@ constexpr auto cItemConfig        = R"(
             "SomeRole": "rw",
             "AnotherRole": "r"
         }
-    }
+    },
+    "dependencies": [
+        {
+            "identity": {
+                "id": "a1b2c3d4-0000-0000-0000-000000000001",
+                "codename": "runtime1",
+                "type": "service"
+            },
+            "versions": ">=1.0.0,<2.0.0",
+            "includePreRelease": true,
+            "condition": "completed"
+        },
+        {
+            "identity": {
+                "id": "a1b2c3d4-0000-0000-0000-000000000002"
+            },
+            "versions": "2.0.0-beta1"
+        }
+    ]
 }
 )";
 
@@ -552,6 +570,23 @@ TEST_F(OCISpecTest, LoadAndSaveItemConfig)
     checkKeyAndValue(itSystemCorePems->mPermissions, "Services.Restart", "w");
     checkKeyAndValue(itSystemCorePems->mPermissions, "SomeRole", "rw");
     checkKeyAndValue(itSystemCorePems->mPermissions, "AnotherRole", "r");
+
+    // Check dependencies
+    {
+        ASSERT_EQ(lhsItemConfig->mDependencies.Size(), 2);
+
+        auto& dep1 = lhsItemConfig->mDependencies[0];
+        EXPECT_STREQ(dep1.mItemID.CStr(), "a1b2c3d4-0000-0000-0000-000000000001");
+        EXPECT_STREQ(dep1.mVersions.CStr(), ">=1.0.0,<2.0.0");
+        EXPECT_TRUE(dep1.mIncludePreRelease);
+        EXPECT_STREQ(dep1.mCondition.ToString().CStr(), "completed");
+
+        auto& dep2 = lhsItemConfig->mDependencies[1];
+        EXPECT_STREQ(dep2.mItemID.CStr(), "a1b2c3d4-0000-0000-0000-000000000002");
+        EXPECT_STREQ(dep2.mVersions.CStr(), "2.0.0-beta1");
+        EXPECT_FALSE(dep2.mIncludePreRelease);
+        EXPECT_STREQ(dep2.mCondition.ToString().CStr(), "started");
+    }
 }
 
 TEST_F(OCISpecTest, LoadItemConfigWithLongPermissionKeys)
@@ -633,6 +668,54 @@ TEST_F(OCISpecTest, LoadItemConfigPermissionsExceedLimitsFails)
         EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << tests::utils::ErrorToStr(err);
         EXPECT_EQ(std::string(err.Message()), testCases[i].mErrMessage.substr(0, AOS_CONFIG_TOOLS_ERROR_MESSAGE_LEN));
     }
+}
+
+TEST_F(OCISpecTest, LoadItemConfigInvalidDependencyFails)
+{
+    const std::vector<std::string> dependencies = {
+        R"({"versions": "1.0.0"})",
+        R"({"identity": {"codename": "runtime1", "type": "service"}, "versions": "1.0.0"})",
+        R"({"identity": {"id": ""}, "versions": "1.0.0"})",
+        R"({"identity": {"id": "item1"}})",
+        R"({"identity": {"id": "item1"}, "versions": "1.0.0", "condition": "after"})",
+        R"({"identity": {"id": ")" + std::string(aos::cIDLen + 1, 'a') + R"("}, "versions": "1.0.0"})",
+        R"({"identity": {"id": "item1"}, "versions": ")" + std::string(aos::oci::cVersionsDepsLen + 1, '1') + R"("})",
+    };
+
+    for (const auto& dependency : dependencies) {
+        LOG_DBG() << "Running test case" << Log::Field("dependency", dependency.c_str());
+
+        const auto cPath = fs::JoinPath(cTestBaseDir, "item-config-invalid-dependency.json");
+
+        fs::WriteStringToFile(cPath, (R"({"dependencies": [)" + dependency + "]}").c_str(), S_IRUSR | S_IWUSR);
+
+        auto itemConfig = std::make_unique<aos::oci::ItemConfig>();
+
+        auto err = mOCISpec.LoadItemConfig(cPath, *itemConfig);
+
+        EXPECT_FALSE(err.IsNone()) << dependency;
+    }
+}
+
+TEST_F(OCISpecTest, LoadItemConfigDependenciesExceedLimitFails)
+{
+    const auto cPath = fs::JoinPath(cTestBaseDir, "item-config-dependencies-exceed-limit.json");
+
+    std::string dependencies;
+
+    for (size_t i = 0; i <= aos::oci::cMaxNumRuntimeDeps; ++i) {
+        if (!dependencies.empty()) {
+            dependencies += ",";
+        }
+
+        dependencies += R"({"identity": {"id": "item)" + std::to_string(i) + R"("}, "versions": "1.0.0"})";
+    }
+
+    fs::WriteStringToFile(cPath, (R"({"dependencies": [)" + dependencies + "]}").c_str(), S_IRUSR | S_IWUSR);
+
+    auto itemConfig = std::make_unique<aos::oci::ItemConfig>();
+
+    EXPECT_TRUE(mOCISpec.LoadItemConfig(cPath, *itemConfig).Is(ErrorEnum::eNoMemory));
 }
 
 TEST_F(OCISpecTest, LoadReadErrorIsIntegrity)

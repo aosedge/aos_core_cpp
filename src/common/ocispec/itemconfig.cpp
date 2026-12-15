@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <common/cloudprotocol/common.hpp>
 #include <common/utils/exception.hpp>
 #include <common/utils/json.hpp>
 #include <common/utils/time.hpp>
@@ -446,6 +447,54 @@ Poco::JSON::Object AlertRulesToJSON(const AlertRules& rules)
     return object;
 }
 
+void RuntimeDependencyFromJSON(
+    const utils::CaseInsensitiveObjectWrapper& object, aos::oci::RuntimeDependency& dependency)
+{
+    cloudprotocol::AosIdentity identity;
+
+    auto err = cloudprotocol::ParseAosIdentity(object.GetObject("identity"), identity);
+    AOS_ERROR_CHECK_AND_THROW(err, "runtime dependency identity parsing error");
+
+    if (!identity.mID.has_value() || identity.mID->empty()) {
+        AOS_ERROR_THROW(ErrorEnum::eInvalidArgument, "runtime dependency identity ID is missing");
+    }
+
+    err = dependency.mItemID.Assign(identity.mID->c_str());
+    AOS_ERROR_CHECK_AND_THROW(err, "runtime dependency identity ID parsing error");
+
+    const auto versions = object.GetOptionalValue<std::string>("versions");
+
+    if (!versions.has_value()) {
+        AOS_ERROR_THROW(ErrorEnum::eInvalidArgument, "runtime dependency versions are missing");
+    }
+
+    err = dependency.mVersions.Assign(versions->c_str());
+    AOS_ERROR_CHECK_AND_THROW(err, "runtime dependency versions parsing error");
+
+    dependency.mIncludePreRelease = object.GetValue<bool>("includePreRelease", false);
+
+    if (const auto condition = object.GetOptionalValue<std::string>("condition"); condition.has_value()) {
+        err = dependency.mCondition.FromString(condition->c_str());
+        AOS_ERROR_CHECK_AND_THROW(err, "runtime dependency condition parsing error");
+    }
+}
+
+Poco::JSON::Object RuntimeDependencyToJSON(const aos::oci::RuntimeDependency& dependency)
+{
+    Poco::JSON::Object object {Poco::JSON_PRESERVE_KEY_ORDER};
+
+    cloudprotocol::AosIdentity identity;
+
+    identity.mID = dependency.mItemID.CStr();
+
+    object.set("identity", cloudprotocol::CreateAosIdentity(identity));
+    object.set("versions", dependency.mVersions.CStr());
+    object.set("includePreRelease", dependency.mIncludePreRelease);
+    object.set("condition", dependency.mCondition.ToString().CStr());
+
+    return object;
+}
+
 } // namespace
 
 /***********************************************************************************************************************
@@ -531,6 +580,13 @@ Error OCISpec::LoadItemConfig(const String& path, aos::oci::ItemConfig& itemConf
         if (wrapper.Has("alertRules")) {
             itemConfig.mAlertRules.SetValue(AlertRulesFromJSON(wrapper.GetObject("alertRules")));
         }
+
+        utils::ForEach(wrapper, "dependencies", [&itemConfig](const auto& value) {
+            auto err = itemConfig.mDependencies.EmplaceBack();
+            AOS_ERROR_CHECK_AND_THROW(err, "dependencies parsing error");
+
+            RuntimeDependencyFromJSON(utils::CaseInsensitiveObjectWrapper(value), itemConfig.mDependencies.Back());
+        });
     } catch (const std::exception& e) {
         return AOS_ERROR_WRAP(utils::ToAosError(e));
     }
@@ -599,6 +655,10 @@ Error OCISpec::SaveItemConfig(const String& path, const aos::oci::ItemConfig& it
 
         if (itemConfig.mAlertRules.HasValue()) {
             object->set("alertRules", AlertRulesToJSON(itemConfig.mAlertRules.GetValue()));
+        }
+
+        if (!itemConfig.mDependencies.IsEmpty()) {
+            object->set("dependencies", common::utils::ToJsonArray(itemConfig.mDependencies, RuntimeDependencyToJSON));
         }
 
         err = utils::WriteJsonToFile(object, path.CStr());
