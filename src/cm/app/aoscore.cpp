@@ -110,9 +110,12 @@ void AosCore::Init(const std::string& configFile)
         mAllocator, {mConfig.mUnitConfigFile.c_str()}, mNodeInfoProvider, mSMController, mJSONProvider);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize unit config");
 
+    err = mStatusHandler.Init(mAllocator, mSMController, mNodeInfoProvider);
+    AOS_ERROR_CHECK_AND_THROW(err, "can't initialize status handler");
+
     err = mLauncher.Init(mAllocator, mConfig.mLauncher, mNodeInfoProvider, mSMController, mImageManager, mOCISpec,
         mUnitConfig, mStorageState, mSMController, mAlerts, mIAMClient, utils::IsUIDValid, utils::IsGIDValid, mDatabase,
-        mCommunication);
+        mCommunication, mStatusHandler);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize launcher");
 
     err = mUpdateManager.Init(mAllocator, {mConfig.mUnitStatusSendTimeout}, mIAMClient, mIAMClient, mUnitConfig,
@@ -275,6 +278,15 @@ void AosCore::StartManagers()
     mCleanupManager.AddCleanup([this]() {
         if (auto err = mImageManager.Stop(); !err.IsNone()) {
             LOG_ERR() << "Can't stop image manager" << Log::Field(err);
+        }
+    });
+
+    err = mStatusHandler.Start();
+    AOS_ERROR_CHECK_AND_THROW(err, "can't start status handler");
+
+    mCleanupManager.AddCleanup([this]() {
+        if (auto err = mStatusHandler.Stop(); !err.IsNone()) {
+            LOG_ERR() << "Can't stop status handler" << Log::Field(err);
         }
     });
 

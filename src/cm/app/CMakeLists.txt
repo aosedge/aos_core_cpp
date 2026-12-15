@@ -41,6 +41,7 @@ set(LIBRARIES
     aos::core::cm::monitoring
     aos::core::cm::nodeinfoprovider
     aos::core::cm::rootcerts
+    aos::core::cm::statushandler
     aos::core::cm::storagestate
     aos::core::cm::unitconfig
     aos::core::cm::updatemanager
