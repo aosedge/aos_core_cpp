@@ -193,6 +193,8 @@ public:
 
 private:
     static constexpr auto cResponseTime = std::chrono::seconds(5);
+    // Only the requests which don't change SM are retried: a late response may complete a later request.
+    static constexpr auto cReadRequestRetry = 3;
 
     Error SendMessage(const servicemanager::v5::SMIncomingMessages& message);
 

@@ -48,7 +48,7 @@ public:
      * @param writeMutex external mutex shared with all other writers on the same stream.
      * @param timeout response timeout.
      */
-    void Init(grpc::ServerReaderWriter<Request, Response>* stream, std::mutex& writeMutex,
+    void Init(grpc::ServerReaderWriterInterface<Request, Response>* stream, std::mutex& writeMutex,
         std::chrono::seconds timeout = std::chrono::seconds(5))
     {
         mStream     = stream;
@@ -59,12 +59,18 @@ public:
     /**
      * Sends a message synchronously and waits for response.
      *
+     * If the response doesn't arrive within the timeout, the request is sent again up to the given number of
+     * attempts. A response to any of the attempts completes the call. The responses carry no request ID, so a late
+     * response to a repeated request may complete a later request of the same type: only the requests which are safe
+     * to repeat, e.g. getting a status, should be retried.
+     *
      * @tparam Request request message type.
      * @param request incoming message to send.
      * @param response outgoing message to receive.
+     * @param retry number of attempts.
      * @return Error.
      */
-    Error SendSync(const Request& request, Response& response)
+    Error SendSync(const Request& request, Response& response, int retry = cDefaultRetry)
     {
         if (!mStream) {
             return AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "stream not initialized"));
@@ -80,34 +86,36 @@ public:
             mMessages.push_back(&msg);
         }
 
-        // Use the shared write mutex so that SendSync and SendMessage never
-        // call mStream->Write() concurrently (gRPC forbids concurrent writes).
-        {
-            std::lock_guard writeLock {*mWriteMutex};
+        for (int attempt = 0; attempt < std::max(retry, 1); attempt++) {
+            // Use the shared write mutex so that SendSync and SendMessage never
+            // call mStream->Write() concurrently (gRPC forbids concurrent writes).
+            {
+                std::lock_guard writeLock {*mWriteMutex};
 
-            if (!mStream->Write(request)) {
-                std::lock_guard lock {mMutex};
+                if (!mStream->Write(request)) {
+                    std::lock_guard lock {mMutex};
 
-                EraseMessage(&msg);
+                    EraseMessage(&msg);
 
-                return AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "failed to send message"));
+                    return AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "failed to send message"));
+                }
             }
-        }
 
-        {
             std::unique_lock lock {mMutex};
 
             // Receiving the message.
-            (void)mCondVar.wait_for(lock, mTimeout, [&msg] { return msg.mResponseReceived; });
+            if (mCondVar.wait_for(lock, mTimeout, [&msg] { return msg.mResponseReceived; })) {
+                EraseMessage(&msg);
 
-            EraseMessage(&msg);
-
-            if (!msg.mResponseReceived) {
-                return AOS_ERROR_WRAP(Error(ErrorEnum::eTimeout, "response timeout"));
+                return ErrorEnum::eNone;
             }
         }
 
-        return ErrorEnum::eNone;
+        std::lock_guard lock {mMutex};
+
+        EraseMessage(&msg);
+
+        return AOS_ERROR_WRAP(Error(ErrorEnum::eTimeout, "response timeout"));
     }
 
     /**
@@ -165,6 +173,8 @@ public:
     }
 
 private:
+    static constexpr auto cDefaultRetry = 1;
+
     struct ResponseHandler {
         std::function<bool(const Response&)>            mCheckFunc;
         std::function<void(const Response&, Response&)> mCopyFunc;
@@ -178,13 +188,13 @@ private:
         }
     }
 
-    grpc::ServerReaderWriter<Request, Response>* mStream {};
-    std::mutex*                                  mWriteMutex {};
-    std::chrono::seconds                         mTimeout {5};
-    std::vector<SyncMessage<Response>*>          mMessages;
-    std::vector<ResponseHandler>                 mResponseHandlers;
-    std::mutex                                   mMutex;
-    std::condition_variable                      mCondVar;
+    grpc::ServerReaderWriterInterface<Request, Response>* mStream {};
+    std::mutex*                                           mWriteMutex {};
+    std::chrono::seconds                                  mTimeout {5};
+    std::vector<SyncMessage<Response>*>                   mMessages;
+    std::vector<ResponseHandler>                          mResponseHandlers;
+    std::mutex                                            mMutex;
+    std::condition_variable                               mCondVar;
 };
 
 } // namespace aos::common::utils

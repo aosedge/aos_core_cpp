@@ -105,7 +105,7 @@ Error SMHandler::GetNodeConfigStatus(NodeConfigStatus& status)
 
     const auto* nodeConfigStatus = outMsg.mutable_node_config_status();
 
-    if (auto err = mSyncMessageSender.SendSync(inMsg, outMsg); !err.IsNone()) {
+    if (auto err = mSyncMessageSender.SendSync(inMsg, outMsg, cReadRequestRetry); !err.IsNone()) {
         return err;
     }
 
@@ -130,7 +130,7 @@ Error SMHandler::CheckNodeConfig(const NodeConfig& config)
 
     const auto* nodeConfigStatus = outMsg.mutable_node_config_status();
 
-    if (auto err = mSyncMessageSender.SendSync(inMsg, outMsg); !err.IsNone()) {
+    if (auto err = mSyncMessageSender.SendSync(inMsg, outMsg, cReadRequestRetry); !err.IsNone()) {
         return err;
     }
 
@@ -459,7 +459,7 @@ Error SMHandler::GetAverageMonitoring(aos::monitoring::NodeMonitoringData& monit
     (void)inMsg.mutable_get_average_monitoring();
     const auto* averageMonitoring = outMsg.mutable_average_monitoring();
 
-    if (auto err = mSyncMessageSender.SendSync(inMsg, outMsg); !err.IsNone()) {
+    if (auto err = mSyncMessageSender.SendSync(inMsg, outMsg, cReadRequestRetry); !err.IsNone()) {
         return err;
     }
 
