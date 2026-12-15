@@ -26,7 +26,8 @@ Error SMClient::Init(const Config& config, const std::string& nodeID, // NOSONAR
     launcher::RuntimeInfoProviderItf&         runtimeInfoProvider,
     resourcemanager::ResourceInfoProviderItf& resourceInfoProvider, nodeconfig::NodeConfigHandlerItf& nodeConfigHandler,
     launcher::LauncherItf& launcher, logging::LogProviderItf& logProvider, aos::monitoring::MonitoringItf& monitoring,
-    aos::instancestatusprovider::ProviderItf& instanceStatusProvider, aos::nodeconfig::JSONProviderItf& jsonProvider,
+    aos::instancestatusprovider::ProviderItf& instanceStatusProvider, aos::statushandler::ProviderItf& statusProvider,
+    statushandler::HandlerItf& statusHandler, aos::nodeconfig::JSONProviderItf& jsonProvider,
     aos::networkmanager::PendingUpdateHandlerItf& networkUpdateHandler, bool secureConnection)
 {
     LOG_DBG() << "Init SM client";
@@ -42,6 +43,8 @@ Error SMClient::Init(const Config& config, const std::string& nodeID, // NOSONAR
     mLogProvider            = &logProvider;
     mMonitoring             = &monitoring;
     mInstanceStatusProvider = &instanceStatusProvider;
+    mStatusProvider         = &statusProvider;
+    mStatusHandler          = &statusHandler;
     mJSONProvider           = &jsonProvider;
     mNetworkUpdateHandler   = &networkUpdateHandler;
     mSecureConnection       = secureConnection;
@@ -203,6 +206,11 @@ Error SMClient::SendNodeInstancesStatuses(const Array<aos::InstanceStatus>& stat
         return Error(ErrorEnum::eFailed, "stream not available");
     }
 
+    // CM gets the current statuses with the node instances statuses sent on connect.
+    if (!mNodeStatusesSent) {
+        return Error(ErrorEnum::eWrongState, "node instances statuses not sent");
+    }
+
     smproto::SMOutgoingMessages outgoingMsg;
     auto&                       nodeStatus = *outgoingMsg.mutable_node_instances_status();
 
@@ -217,7 +225,7 @@ Error SMClient::SendNodeInstancesStatuses(const Array<aos::InstanceStatus>& stat
     return ErrorEnum::eNone;
 }
 
-Error SMClient::SendUpdateInstancesStatuses(const Array<aos::InstanceStatus>& statuses)
+Error SMClient::SendInstanceStatus(const aos::InstanceStatus& status)
 {
     std::lock_guard lock {mMutex};
 
@@ -225,15 +233,17 @@ Error SMClient::SendUpdateInstancesStatuses(const Array<aos::InstanceStatus>& st
         return Error(ErrorEnum::eFailed, "stream not available");
     }
 
-    smproto::SMOutgoingMessages outgoingMsg;
-    auto&                       updateStatus = *outgoingMsg.mutable_update_instances_status();
-
-    for (const auto& status : statuses) {
-        common::pbconvert::ConvertToProto(status, *updateStatus.add_instances());
+    // CM gets the current statuses with the node instances statuses sent on connect.
+    if (!mNodeStatusesSent) {
+        return Error(ErrorEnum::eWrongState, "node instances statuses not sent");
     }
 
+    smproto::SMOutgoingMessages outgoingMsg;
+
+    common::pbconvert::ConvertToProto(status, *outgoingMsg.mutable_instance_status());
+
     if (!mStream->Write(outgoingMsg)) {
-        return Error(ErrorEnum::eFailed, "can't send update instances statuses");
+        return Error(ErrorEnum::eFailed, "can't send instance status");
     }
 
     return ErrorEnum::eNone;
@@ -510,10 +520,6 @@ bool SMClient::SendSMInfo()
 {
     LOG_DBG() << "Send SM info";
 
-    if (!mStream) {
-        return false;
-    }
-
     smproto::SMOutgoingMessages outgoingMsg;
     auto&                       smInfo = *outgoingMsg.mutable_sm_info();
 
@@ -541,6 +547,12 @@ bool SMClient::SendSMInfo()
         common::pbconvert::ConvertToProto(resource, *smInfo.add_resources());
     }
 
+    std::lock_guard lock {mMutex};
+
+    if (!mStream) {
+        return false;
+    }
+
     return mStream->Write(outgoingMsg);
 }
 
@@ -548,25 +560,43 @@ bool SMClient::SendNodeInstancesStatus()
 {
     LOG_DBG() << "Send node instances status";
 
+    auto statuses = std::make_unique<InstanceStatusArray>();
+
+    // The launcher sets the node instances statuses to the status handler when the launch is finished, so wait for it.
+    // It is waited without the lock: the launcher sends the statuses through this client.
+    if (auto err = mInstanceStatusProvider->GetInstancesStatuses(*statuses); !err.IsNone()) {
+        LOG_ERR() << "Can't wait for instances statuses: err=" << err;
+
+        return false;
+    }
+
+    // The statuses are got and sent under the lock, so the instance statuses sent after them are newer.
+    std::lock_guard lock {mMutex};
+
     if (!mStream) {
+        return false;
+    }
+
+    if (auto err = mStatusProvider->GetNodeInstancesStatuses(mNodeID.c_str(), *statuses); !err.IsNone()) {
+        LOG_ERR() << "Can't get instances statuses: err=" << err;
+
         return false;
     }
 
     smproto::SMOutgoingMessages outgoingMsg;
     auto&                       nodeStatus = *outgoingMsg.mutable_node_instances_status();
 
-    auto statuses = std::make_unique<InstanceStatusArray>();
-    if (auto err = mInstanceStatusProvider->GetInstancesStatuses(*statuses); !err.IsNone()) {
-        LOG_ERR() << "Can't get instances statuses: err=" << err;
-
-        return false;
-    }
-
     for (const auto& status : *statuses) {
         common::pbconvert::ConvertToProto(status, *nodeStatus.add_instances());
     }
 
-    return mStream->Write(outgoingMsg);
+    if (!mStream->Write(outgoingMsg)) {
+        return false;
+    }
+
+    mNodeStatusesSent = true;
+
+    return true;
 }
 
 bool SMClient::RegisterSM(const std::string& url)
@@ -605,6 +635,8 @@ bool SMClient::RegisterSM(const std::string& url)
     mNetworkUpdateCV.notify_all();
 
     mCtx = CreateClientContext();
+
+    mNodeStatusesSent = false;
 
     mStream = mStub->RegisterSM(mCtx.get());
     if (!mStream) {
@@ -660,6 +692,14 @@ void SMClient::HandleIncomingMessages()
 
         case smproto::SMIncomingMessages::kConnectionStatus:
             err = ProcessConnectionStatus(incomingMsg.connection_status());
+            break;
+
+        case smproto::SMIncomingMessages::kOtherNodeInstancesStatuses:
+            err = ProcessOtherNodeInstancesStatuses(incomingMsg.other_node_instances_statuses());
+            break;
+
+        case smproto::SMIncomingMessages::kInstanceStatus:
+            err = ProcessInstanceStatus(incomingMsg.instance_status());
             break;
 
         default:
@@ -885,6 +925,40 @@ Error SMClient::ProcessConnectionStatus(const smproto::ConnectionStatus& status)
     }
 
     return ErrorEnum::eNone;
+}
+
+Error SMClient::ProcessOtherNodeInstancesStatuses(const smproto::OtherNodeInstancesStatuses& statuses)
+{
+    LOG_DBG() << "Process other node instances statuses" << Log::Field("count", statuses.instances_size());
+
+    auto aosStatuses = std::make_unique<InstanceStatusArray>();
+
+    for (const auto& status : statuses.instances()) {
+        if (auto err = aosStatuses->EmplaceBack(); !err.IsNone()) {
+            return AOS_ERROR_WRAP(err);
+        }
+
+        // Status without node ID belongs to an instance not assigned to any node.
+        if (auto err = common::pbconvert::ConvertFromProto(status, "", aosStatuses->Back()); !err.IsNone()) {
+            return AOS_ERROR_WRAP(err);
+        }
+    }
+
+    return mStatusHandler->SetOtherNodesInstancesStatuses(*aosStatuses);
+}
+
+Error SMClient::ProcessInstanceStatus(const smproto::InstanceStatus& status)
+{
+    auto aosStatus = std::make_unique<aos::InstanceStatus>();
+
+    if (auto err = common::pbconvert::ConvertFromProto(status, "", *aosStatus); !err.IsNone()) {
+        return AOS_ERROR_WRAP(err);
+    }
+
+    LOG_DBG() << "Process instance status" << Log::Field("instance", static_cast<const InstanceIdent&>(*aosStatus))
+              << Log::Field("nodeID", aosStatus->mNodeID) << Log::Field("state", aosStatus->mState);
+
+    return mStatusHandler->SetOtherNodeInstanceStatus(*aosStatus);
 }
 
 void SMClient::ConnectionLoop() noexcept
