@@ -20,7 +20,7 @@ set(SOURCES common.cpp imagemanifest.cpp imageconfig.cpp imageindex.cpp itemconf
 # Libraries
 # ######################################################################################################################
 
-set(LIBRARIES aos::common::utils)
+set(LIBRARIES aos::common::cloudprotocol aos::common::utils)
 
 # ######################################################################################################################
 # Target
