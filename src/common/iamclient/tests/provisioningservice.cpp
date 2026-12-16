@@ -146,3 +146,67 @@ TEST_F(ProvisioningServiceTest, Reconnect)
     EXPECT_STREQ(storageIDs[1].CStr(), "offline");
     EXPECT_STREQ(mStub->GetLastNodeID().c_str(), "node4");
 }
+
+TEST_F(ProvisioningServiceTest, MethodsFailIfServerUnavailable)
+{
+    mStub.reset();
+
+    aos::StaticArray<aos::StaticString<aos::cStorageIDLen>, 1> storageIDs;
+
+    EXPECT_TRUE(mService->GetCertKeyStorageIDs("node1", storageIDs).Is(aos::ErrorEnum::eRuntime));
+    EXPECT_TRUE(mService->StartProvisioning("node1", "password").Is(aos::ErrorEnum::eRuntime));
+    EXPECT_TRUE(mService->FinishProvisioning("node1", "password").Is(aos::ErrorEnum::eRuntime));
+    EXPECT_TRUE(mService->Deprovision("node1", "password").Is(aos::ErrorEnum::eRuntime));
+}
+
+TEST_F(ProvisioningServiceTest, InitWithMTLSCredentials)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetMTLSClientCredentials(_)).WillOnce(Invoke([](const aos::String& certStorage) {
+        EXPECT_STREQ(certStorage.CStr(), "secureStorage");
+
+        return aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {
+            grpc::InsecureChannelCredentials(), aos::ErrorEnum::eNone};
+    }));
+
+    ProvisioningService service;
+
+    ASSERT_EQ(service.Init("localhost:8008", "secureStorage", tlsCredentials, false), aos::ErrorEnum::eNone);
+
+    EXPECT_EQ(service.StartProvisioning("node7", "password"), aos::ErrorEnum::eNone);
+    EXPECT_STREQ(mStub->GetLastNodeID().c_str(), "node7");
+}
+
+TEST_F(ProvisioningServiceTest, InitFailsOnMTLSCredentialsError)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetMTLSClientCredentials(_))
+        .WillOnce(
+            Return(aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {nullptr, aos::ErrorEnum::eFailed}));
+
+    ProvisioningService service;
+
+    EXPECT_TRUE(service.Init("localhost:8008", "secureStorage", tlsCredentials, false).Is(aos::ErrorEnum::eFailed));
+}
+
+TEST_F(ProvisioningServiceTest, ReconnectFailsOnMTLSCredentialsError)
+{
+    EXPECT_CALL(mTLSCredentialsMock, GetMTLSClientCredentials(_))
+        .WillOnce(
+            Return(aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {nullptr, aos::ErrorEnum::eFailed}));
+
+    EXPECT_TRUE(mService->Reconnect().Is(aos::ErrorEnum::eFailed));
+}
+
+TEST_F(ProvisioningServiceTest, GetCertKeyStorageIDsFailsIfResultArrayIsTooSmall)
+{
+    mStub->SetStorageIDs({"online", "offline"});
+
+    aos::StaticArray<aos::StaticString<aos::cStorageIDLen>, 1> storageIDs;
+
+    auto err = mService->GetCertKeyStorageIDs("node1", storageIDs);
+
+    EXPECT_TRUE(err.Is(aos::ErrorEnum::eNoMemory)) << err.Message();
+}

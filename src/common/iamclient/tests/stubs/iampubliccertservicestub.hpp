@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <grpcpp/security/credentials.h>
@@ -28,7 +29,10 @@
  */
 class IAMPublicCertServiceStub final : public iamanager::v7::IAMPublicCertificateService::Service {
 public:
-    IAMPublicCertServiceStub() { mServer = CreateServer(); }
+    explicit IAMPublicCertServiceStub(const std::string& address = "localhost:8003")
+    {
+        mServer = CreateServer(address);
+    }
 
     ~IAMPublicCertServiceStub() { Close(); }
 
@@ -36,6 +40,45 @@ public:
     {
         mCertURL = certURL;
         mKeyURL  = keyURL;
+    }
+
+    void SetStatus(const grpc::Status& status)
+    {
+        std::lock_guard lock {mMutex};
+
+        mStatus = status;
+    }
+
+    bool SendRootCertsChanged(const std::vector<std::string>& certURLs)
+    {
+        std::lock_guard lock {mMutex};
+
+        if (!mRootCertsWriter) {
+            return false;
+        }
+
+        iamanager::v7::RootCertsInfos rootCerts;
+
+        for (const auto& certURL : certURLs) {
+            rootCerts.add_root_certs()->set_cert_url(certURL);
+        }
+
+        return mRootCertsWriter->Write(rootCerts);
+    }
+
+    bool WaitForRootCertsConnection(std::chrono::seconds timeout = std::chrono::seconds(5))
+    {
+        std::unique_lock lock {mMutex};
+
+        return mCV.wait_for(lock, timeout, [this] { return mRootCertsWriter != nullptr; });
+    }
+
+    // Waits until the given number of cert key subscriptions was accepted in total.
+    bool WaitForSubscriptionCount(size_t count, std::chrono::seconds timeout = std::chrono::seconds(5))
+    {
+        std::unique_lock lock {mMutex};
+
+        return mCV.wait_for(lock, timeout, [this, count] { return mSubscriptionCount >= count; });
     }
 
     void AddAllCert(const std::string& certURL, const std::string& keyURL) { mAllCerts.push_back({certURL, keyURL}); }
@@ -87,13 +130,13 @@ public:
     }
 
 private:
-    std::unique_ptr<grpc::Server> CreateServer()
+    std::unique_ptr<grpc::Server> CreateServer(const std::string& address)
     {
         grpc::ServerBuilder builder;
 
         aos::common::utils::SetGRPCServerOptions(builder);
 
-        builder.AddListeningPort("localhost:8003", grpc::InsecureServerCredentials());
+        builder.AddListeningPort(address, grpc::InsecureServerCredentials());
         builder.RegisterService(this);
         return builder.BuildAndStart();
     }
@@ -102,6 +145,14 @@ private:
         iamanager::v7::CertKeyInfo* response) override
     {
         mRequestedStorageID = request->storage_id();
+
+        {
+            std::lock_guard lock {mMutex};
+
+            if (!mStatus.ok()) {
+                return mStatus;
+            }
+        }
 
         response->set_cert_url(mCertURL);
         response->set_key_url(mKeyURL);
@@ -113,6 +164,14 @@ private:
     grpc::Status GetRootCerts(
         grpc::ServerContext*, const google::protobuf::Empty*, iamanager::v7::RootCertsInfos* response) override
     {
+        {
+            std::lock_guard lock {mMutex};
+
+            if (!mStatus.ok()) {
+                return mStatus;
+            }
+        }
+
         for (const auto& [certURL, keyURL] : mAllCerts) {
             (void)keyURL;
 
@@ -132,6 +191,7 @@ private:
             std::lock_guard lock {mMutex};
 
             mWriters[storageID] = writer;
+            ++mSubscriptionCount;
         }
 
         mCV.notify_all();
@@ -152,9 +212,29 @@ private:
         return grpc::Status::OK;
     }
 
-    grpc::Status SubscribeRootCertsChanged(grpc::ServerContext*, const google::protobuf::Empty*,
-        grpc::ServerWriter<iamanager::v7::RootCertsInfos>*) override
+    grpc::Status SubscribeRootCertsChanged(grpc::ServerContext* context, const google::protobuf::Empty*,
+        grpc::ServerWriter<iamanager::v7::RootCertsInfos>*      writer) override
     {
+        {
+            std::lock_guard lock {mMutex};
+
+            mRootCertsWriter = writer;
+        }
+
+        mCV.notify_all();
+
+        while (!context->IsCancelled()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+
+        {
+            std::lock_guard lock {mMutex};
+
+            if (mRootCertsWriter == writer) {
+                mRootCertsWriter = nullptr;
+            }
+        }
+
         return grpc::Status::OK;
     }
 
@@ -166,6 +246,9 @@ private:
     std::map<std::string, grpc::ServerWriter<iamanager::v7::CertKeyInfo>*> mWriters;
     std::mutex                                                             mMutex;
     std::condition_variable                                                mCV;
+    grpc::Status                                                           mStatus {grpc::Status::OK};
+    grpc::ServerWriter<iamanager::v7::RootCertsInfos>*                     mRootCertsWriter {};
+    size_t                                                                 mSubscriptionCount {};
     bool                                                                   mClose {false};
 };
 

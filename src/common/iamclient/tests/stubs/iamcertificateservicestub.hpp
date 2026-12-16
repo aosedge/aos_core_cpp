@@ -56,6 +56,13 @@ public:
         mKeyURL  = keyURL;
     }
 
+    void SetFingerprints(const std::vector<std::string>& fingerprints)
+    {
+        std::lock_guard lock {mMutex};
+
+        mFingerprints = fingerprints;
+    }
+
     void SetError(int exitCode, const std::string& message)
     {
         std::lock_guard lock {mMutex};
@@ -172,6 +179,26 @@ public:
         return grpc::Status::OK;
     }
 
+    grpc::Status GetRootCertsFingerprints([[maybe_unused]] grpc::ServerContext* context,
+        const iamanager::v7::GetRootCertsFingerprintsRequest*                   request,
+        iamanager::v7::RootCertsFingerprints*                                   response) override
+    {
+        std::lock_guard lock {mMutex};
+
+        mLastNodeID = request->node_id();
+
+        if (mHasError) {
+            response->mutable_error()->set_exit_code(mErrorExitCode);
+            response->mutable_error()->set_message(mErrorMessage);
+        } else {
+            for (const auto& fingerprint : mFingerprints) {
+                response->add_cert_fingerprints(fingerprint);
+            }
+        }
+
+        return grpc::Status::OK;
+    }
+
 private:
     std::unique_ptr<grpc::Server> mServer;
     mutable std::mutex            mMutex;
@@ -187,6 +214,7 @@ private:
     std::string                   mLastPassword;
     std::string                   mLastPemCert;
     std::vector<std::string>      mLastRootCerts;
+    std::vector<std::string>      mFingerprints;
 };
 
 #endif

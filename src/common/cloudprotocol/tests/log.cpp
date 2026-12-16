@@ -105,4 +105,109 @@ TEST_F(CloudProtocolLog, PushLog)
     EXPECT_EQ(common::utils::Stringify(json), cJSON);
 }
 
+TEST_F(CloudProtocolLog, RequestLogWithUploadOptions)
+{
+    constexpr auto cJSON = R"({
+        "messageType": "requestLog",
+        "correlationId": "logID",
+        "logType": "crashLog",
+        "filter": {},
+        "uploadOptions": {
+            "type": "https",
+            "url": "https://example.com/upload",
+            "bearerToken": "token",
+            "bearerTokenTtl": "2024-01-31T12:00:00.000000Z"
+        }
+    })";
+
+    auto requestLog = std::make_unique<RequestLog>();
+
+    auto [jsonVar, err] = common::utils::ParseJson(cJSON);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = FromJSON(common::utils::CaseInsensitiveObjectWrapper(jsonVar), *requestLog);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(requestLog->mLogType.GetValue(), LogTypeEnum::eCrashLog);
+    EXPECT_FALSE(requestLog->mFilter.mFrom.HasValue());
+    EXPECT_FALSE(requestLog->mFilter.mTill.HasValue());
+    EXPECT_EQ(requestLog->mFilter.mNodes.Size(), 0);
+
+    ASSERT_TRUE(requestLog->mUploadOptions.HasValue());
+    EXPECT_EQ(requestLog->mUploadOptions->mType.GetValue(), LogUploadTypeEnum::eHTTPS);
+    EXPECT_EQ(requestLog->mUploadOptions->mURL, "https://example.com/upload");
+    EXPECT_EQ(requestLog->mUploadOptions->mBearerToken, "token");
+    ASSERT_TRUE(requestLog->mUploadOptions->mBearerTokenTTL.HasValue());
+    EXPECT_STREQ(
+        requestLog->mUploadOptions->mBearerTokenTTL->ToUTCString().mValue.CStr(), "2024-01-31T12:00:00.000000Z");
+}
+
+TEST_F(CloudProtocolLog, RequestLogFromJSONErrors)
+{
+
+    auto parse = [](const std::string& body, auto& result) {
+        auto [jsonVar, parseErr] = common::utils::ParseJson(body);
+        EXPECT_TRUE(parseErr.IsNone()) << body;
+
+        return FromJSON(common::utils::CaseInsensitiveObjectWrapper(jsonVar), result);
+    };
+
+    const std::string cLong(100000, 'x');
+    const std::string cHead = R"({"correlationId":"id","logType":"systemLog",)";
+
+    const std::vector<std::string> cases = {
+        R"({})",
+        R"({"correlationId":"id","logType":"bad","filter":{}})",
+        R"({"correlationId":"id"})",
+        cHead + R"("unrelated":{}})",
+        cHead + R"("filter":{"from":"bad"}})",
+        cHead + R"("filter":{"till":"bad"}})",
+        cHead + R"("filter":{"nodeIds":[{}]}})",
+        cHead + R"("filter":{"nodeIds":[{"codename":")" + cLong + R"("}]}})",
+        cHead + R"("filter":{"instance":"bad"}})",
+        cHead + R"("filter":{},"uploadOptions":{"type":"bad","url":"u","bearerToken":"t"}})",
+        cHead + R"("filter":{},"uploadOptions":{"type":"https","url":")" + cLong + R"(","bearerToken":"t"}})",
+        cHead + R"("filter":{},"uploadOptions":{"type":"https","url":"u","bearerToken":")" + cLong + R"("}})",
+        cHead + R"("filter":{},"uploadOptions":{"type":"https","url":"u","bearerToken":"t","bearerTokenTtl":"bad"}})",
+        R"({"correlationId":")" + cLong + R"(","logType":"systemLog","filter":{}})",
+    };
+
+    for (const auto& body : cases) {
+        auto requestLog = std::make_unique<RequestLog>();
+
+        EXPECT_FALSE(parse(body, *requestLog).IsNone()) << body.substr(0, 200);
+    }
+
+    // Too many nodes in the filter.
+    std::string manyNodes = cHead + R"("filter":{"nodeIds":[)";
+
+    for (int i = 0; i < 1000; ++i) {
+        manyNodes += R"({"codename":"n"},)";
+    }
+
+    manyNodes.back() = ']';
+    manyNodes += "}}";
+
+    auto requestLog = std::make_unique<RequestLog>();
+
+    EXPECT_FALSE(parse(manyNodes, *requestLog).IsNone());
+}
+
+TEST_F(CloudProtocolLog, PushLogWithoutError)
+{
+    auto pushLog = std::make_unique<PushLog>();
+
+    pushLog->mCorrelationID = "logID";
+    pushLog->mNodeID        = "nodeID";
+    pushLog->mStatus        = LogStatusEnum::eOK;
+
+    auto json = Poco::makeShared<Poco::JSON::Object>(Poco::JSON_PRESERVE_KEY_ORDER);
+
+    auto err = ToJSON(*pushLog, *json);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_FALSE(json->has("errorInfo"));
+    EXPECT_EQ(json->getValue<std::string>("status"), "ok");
+}
+
 } // namespace aos::common::cloudprotocol

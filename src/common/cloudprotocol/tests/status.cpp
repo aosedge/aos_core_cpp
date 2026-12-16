@@ -120,4 +120,43 @@ TEST_F(CloudProtocolStatus, NackFromJSONCustomRetryAfter)
     EXPECT_EQ(nack->mRetryAfter, 224 * Time::cMilliseconds);
 }
 
+TEST_F(CloudProtocolStatus, AckFromJSONMinimal)
+{
+    auto [jsonVar, err] = common::utils::ParseJson(R"({"messageType":"ack","correlationId":"id"})");
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    Ack ack;
+
+    err = FromJSON(common::utils::CaseInsensitiveObjectWrapper(jsonVar), ack);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(ack.mCorrelationID, "id");
+}
+
+TEST_F(CloudProtocolStatus, FromJSONErrors)
+{
+    const std::string cLong(100000, 'x');
+
+    auto [jsonVar, err] = common::utils::ParseJson(R"({"correlationId":")" + cLong + R"("})");
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    common::utils::CaseInsensitiveObjectWrapper wrapper(jsonVar);
+
+    Ack  ack;
+    Nack nack;
+
+    EXPECT_FALSE(FromJSON(wrapper, ack).IsNone());
+    EXPECT_FALSE(FromJSON(wrapper, nack).IsNone());
+}
+
+TEST_F(CloudProtocolStatus, NackFromJSONInvalidRetryAfter)
+{
+    auto [jsonVar, err] = common::utils::ParseJson(R"({"retryAfter":"abc","correlationId":"id"})");
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    Nack nack;
+
+    EXPECT_FALSE(FromJSON(common::utils::CaseInsensitiveObjectWrapper(jsonVar), nack).IsNone());
+}
+
 } // namespace aos::common::cloudprotocol

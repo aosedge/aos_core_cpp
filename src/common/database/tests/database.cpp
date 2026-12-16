@@ -420,4 +420,34 @@ TEST_F(CommonDatabaseTest, IsBlobUsed)
     EXPECT_FALSE(used.mValue);
 }
 
+TEST_F(CommonDatabaseTest, OperationsFailIfTablesAreMissing)
+{
+    ASSERT_TRUE(mDB.Init(cDBPath).IsNone());
+
+    {
+        Poco::Data::Session session("SQLite", cDBPath);
+
+        session << "DROP TABLE imagemanager_blobs;", Poco::Data::Keywords::now;
+        session << "DROP TABLE imagemanager_items;", Poco::Data::Keywords::now;
+    }
+
+    const auto item = CreateDeployableItem("service1", "1.0.0");
+
+    common::imagemanager::DeployableItemInfo                 resultItem;
+    StaticArray<common::imagemanager::DeployableItemInfo, 2> resultItems;
+    StaticArray<common::imagemanager::ItemBlobInfo, 2>       resultBlobs;
+
+    auto isRealError = [](const Error& err) { return !err.IsNone() && !err.Is(ErrorEnum::eNotFound); };
+
+    EXPECT_TRUE(isRealError(mDB.AddDeployableItem(item)));
+    EXPECT_TRUE(isRealError(mDB.UpdateDeployableItem(item)));
+    EXPECT_TRUE(isRealError(mDB.RemoveDeployableItem("service1", "1.0.0")));
+    EXPECT_TRUE(isRealError(mDB.GetDeployableItem("service1", "1.0.0", resultItem)));
+    EXPECT_TRUE(isRealError(mDB.GetAllDeployableItems(resultItems)));
+    EXPECT_TRUE(isRealError(mDB.GetDeployableItemsCount().mError));
+    EXPECT_TRUE(isRealError(mDB.AddItemBlob("service1", "1.0.0", CreateItemBlob("sha256:blob"))));
+    EXPECT_TRUE(isRealError(mDB.GetItemBlobs("service1", "1.0.0", resultBlobs)));
+    EXPECT_TRUE(isRealError(mDB.IsBlobUsed("sha256:blob").mError));
+}
+
 } // namespace aos::common::database

@@ -614,6 +614,36 @@ TEST_F(DownloaderTest, DownloadFileSchemeEmptyFile)
     std::remove("empty_file.dat");
 }
 
+TEST_F(DownloaderTest, InterruptedDownloadAlertContainsReasonAndSenderFailureIsTolerated)
+{
+    ASSERT_TRUE(mDownloader.Init(&mAlertSender, std::chrono::seconds {1}).IsNone());
+
+    aos::DownloadAlert alert;
+    int                alertCount = 0;
+
+    // Cancel the download from the alert callback: the retry loop is interrupted without waiting for retry delay.
+    EXPECT_CALL(mAlertSender, SendAlert(_)).WillOnce(Invoke([&](const aos::AlertVariant& variant) {
+        alert = variant.GetValue<aos::DownloadAlert>();
+        alertCount++;
+
+        EXPECT_TRUE(mCancelCtx.Cancel().IsNone());
+
+        return aos::Error(aos::ErrorEnum::eFailed);
+    }));
+
+    auto err = mDownloader.Download(
+        mCancelCtx, "digest_interrupted", *CreateURLs({"http://127.0.0.1:1/test_file.dat"}), mFilePath.c_str());
+
+    EXPECT_TRUE(err.Is(aos::ErrorEnum::eCanceled)) << err.Message();
+
+    EXPECT_EQ(alertCount, 1);
+    EXPECT_EQ(alert.mState, aos::DownloadStateEnum::eInterrupted);
+    EXPECT_STREQ(alert.mDigest.CStr(), "digest_interrupted");
+    EXPECT_STREQ(alert.mURL.CStr(), "http://127.0.0.1:1/test_file.dat");
+    EXPECT_TRUE(alert.mReason.HasValue());
+    EXPECT_FALSE(alert.mError.IsNone());
+}
+
 TEST_F(DownloaderTest, IntegrityErrorIsNotRetried)
 {
     std::atomic<int>                          requestCount {0};

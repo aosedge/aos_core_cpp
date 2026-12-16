@@ -547,4 +547,34 @@ TEST_F(CloudProtocolDesiredStatus, ToFromJSON)
     EXPECT_EQ(*inDesiredStatus, *outDesiredStatus);
 }
 
+TEST_F(CloudProtocolDesiredStatus, FromJSONFailsOnInvalidInput)
+{
+    const std::vector<std::string> cInvalidJSONs = {
+        // nodes: no codename, unknown state, missing state
+        R"({"nodes":[{"item":{"id":"node-1"},"state":"provisioned"}]})",
+        R"({"nodes":[{"item":{"codename":"node-1"},"state":"unknown"}]})",
+        R"({"nodes":[{"item":{"codename":"node-1"}}]})",
+        // items: no id, no type, no owner id
+        R"({"items":[{"item":{"type":"service"},"version":"1","owner":{"id":"o"},"indexDigest":"d"}]})",
+        R"({"items":[{"item":{"id":"i"},"version":"1","owner":{"id":"o"},"indexDigest":"d"}]})",
+        R"({"items":[{"item":{"id":"i","type":"service"},"version":"1","owner":{"codename":"o"},"indexDigest":"d"}]})",
+        // instances: no item id, no subject id
+        R"({"instances":[{"item":{"codename":"i"},"subject":{"id":"s"},"priority":1,"numInstances":1}]})",
+        R"({"instances":[{"item":{"id":"i"},"subject":{"codename":"s"},"priority":1,"numInstances":1}]})",
+        // subjects: no id, unknown type
+        R"({"subjects":[{"identity":{"codename":"s"},"type":"user","isReportedFromUnit":true}]})",
+        R"({"subjects":[{"identity":{"id":"s"},"type":"unknown","isReportedFromUnit":true}]})",
+    };
+
+    for (const auto& cJSON : cInvalidJSONs) {
+        auto [jsonVar, err] = common::utils::ParseJson(cJSON);
+        ASSERT_TRUE(err.IsNone()) << cJSON;
+
+        auto desiredStatus = std::make_unique<DesiredStatus>();
+
+        err = FromJSON(common::utils::CaseInsensitiveObjectWrapper(jsonVar), *desiredStatus);
+        EXPECT_FALSE(err.IsNone()) << cJSON;
+    }
+}
+
 } // namespace aos::common::cloudprotocol

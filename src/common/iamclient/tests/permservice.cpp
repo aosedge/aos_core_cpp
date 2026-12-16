@@ -145,3 +145,67 @@ TEST_F(PermissionsServiceTest, Reconnect)
     EXPECT_STREQ(mStub->GetLastSubjectID().c_str(), "subject3");
     EXPECT_EQ(mStub->GetLastInstance(), 123);
 }
+
+TEST_F(PermissionsServiceTest, MethodsFailIfServerUnavailable)
+{
+    mStub.reset();
+
+    aos::InstanceIdent instanceIdent;
+    instanceIdent.mItemID    = "service1";
+    instanceIdent.mSubjectID = "subject1";
+    instanceIdent.mInstance  = 1;
+
+    aos::StaticArray<aos::FunctionServicePermissions, 1> permissions;
+
+    auto [secret, err] = mService->RegisterInstance(instanceIdent, permissions);
+
+    EXPECT_TRUE(err.Is(aos::ErrorEnum::eRuntime));
+    EXPECT_TRUE(secret.IsEmpty());
+    EXPECT_TRUE(mService->UnregisterInstance(instanceIdent).Is(aos::ErrorEnum::eRuntime));
+}
+
+TEST_F(PermissionsServiceTest, InitWithMTLSCredentials)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetMTLSClientCredentials(_)).WillOnce(Invoke([](const aos::String& certStorage) {
+        EXPECT_STREQ(certStorage.CStr(), "secureStorage");
+
+        return aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {
+            grpc::InsecureChannelCredentials(), aos::ErrorEnum::eNone};
+    }));
+
+    PermissionsService service;
+
+    ASSERT_EQ(service.Init("localhost:8011", "secureStorage", tlsCredentials, false), aos::ErrorEnum::eNone);
+
+    aos::InstanceIdent instanceIdent;
+    instanceIdent.mItemID    = "service7";
+    instanceIdent.mSubjectID = "subject7";
+    instanceIdent.mInstance  = 7;
+
+    EXPECT_EQ(service.UnregisterInstance(instanceIdent), aos::ErrorEnum::eNone);
+    EXPECT_STREQ(mStub->GetLastItemID().c_str(), "service7");
+}
+
+TEST_F(PermissionsServiceTest, InitFailsOnMTLSCredentialsError)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetMTLSClientCredentials(_))
+        .WillOnce(
+            Return(aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {nullptr, aos::ErrorEnum::eFailed}));
+
+    PermissionsService service;
+
+    EXPECT_TRUE(service.Init("localhost:8011", "secureStorage", tlsCredentials, false).Is(aos::ErrorEnum::eFailed));
+}
+
+TEST_F(PermissionsServiceTest, ReconnectFailsOnMTLSCredentialsError)
+{
+    EXPECT_CALL(mTLSCredentialsMock, GetMTLSClientCredentials(_))
+        .WillOnce(
+            Return(aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {nullptr, aos::ErrorEnum::eFailed}));
+
+    EXPECT_TRUE(mService->Reconnect().Is(aos::ErrorEnum::eFailed));
+}
