@@ -25,6 +25,7 @@ set(SOURCES
     publicidentityservice.cpp
     publicnodeservice.cpp
     publicpermservice.cpp
+    tlscredentials.cpp
 )
 
 # ######################################################################################################################

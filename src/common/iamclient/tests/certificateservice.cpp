@@ -159,3 +159,102 @@ TEST_F(CertificateServiceTest, Reconnect)
     EXPECT_EQ(err, aos::ErrorEnum::eNone);
     EXPECT_STREQ(csr.CStr(), "-----BEGIN CERTIFICATE REQUEST-----\nreconnect_test\n-----END CERTIFICATE REQUEST-----");
 }
+
+TEST_F(CertificateServiceTest, GetRootCerts)
+{
+    mStub->SetFingerprints({"fingerprint1", "fingerprint2"});
+
+    aos::StaticArray<aos::SHA256Fingerprint, 4> fingerprints;
+
+    auto err = mService->GetRootCerts("node5", fingerprints);
+
+    EXPECT_EQ(err, aos::ErrorEnum::eNone);
+    EXPECT_STREQ(mStub->GetLastNodeID().c_str(), "node5");
+    ASSERT_EQ(fingerprints.Size(), 2);
+    EXPECT_STREQ(fingerprints[0].CStr(), "fingerprint1");
+    EXPECT_STREQ(fingerprints[1].CStr(), "fingerprint2");
+}
+
+TEST_F(CertificateServiceTest, GetRootCertsWithError)
+{
+    mStub->SetError(4, "Get root certs failed");
+
+    aos::StaticArray<aos::SHA256Fingerprint, 4> fingerprints;
+
+    auto err = mService->GetRootCerts("node5", fingerprints);
+
+    EXPECT_EQ(err.Code(), 4);
+    EXPECT_STREQ(err.Message(), "Get root certs failed");
+    EXPECT_TRUE(fingerprints.IsEmpty());
+}
+
+TEST_F(CertificateServiceTest, GetRootCertsFailsIfResultArrayIsTooSmall)
+{
+    mStub->SetFingerprints({"fingerprint1", "fingerprint2"});
+
+    aos::StaticArray<aos::SHA256Fingerprint, 1> fingerprints;
+
+    auto err = mService->GetRootCerts("node5", fingerprints);
+
+    EXPECT_TRUE(err.Is(aos::ErrorEnum::eNoMemory)) << err.Message();
+}
+
+TEST_F(CertificateServiceTest, MethodsFailIfServerUnavailable)
+{
+    mStub.reset();
+
+    aos::StaticString<1024>                                          csr;
+    aos::CertInfo                                                    certInfo;
+    aos::StaticArray<aos::StaticString<aos::crypto::cCertPEMLen>, 1> pemCerts;
+    aos::StaticArray<aos::SHA256Fingerprint, 1>                      fingerprints;
+
+    EXPECT_TRUE(mService->CreateKey("node1", "online", "CN=test", "password", csr).Is(aos::ErrorEnum::eRuntime));
+    EXPECT_TRUE(mService->ApplyCert("node1", "online", "pem", certInfo).Is(aos::ErrorEnum::eRuntime));
+    EXPECT_TRUE(mService->UpdateRootCerts("node1", pemCerts).Is(aos::ErrorEnum::eRuntime));
+    EXPECT_TRUE(mService->GetRootCerts("node1", fingerprints).Is(aos::ErrorEnum::eRuntime));
+}
+
+TEST_F(CertificateServiceTest, InitWithMTLSCredentials)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetMTLSClientCredentials(_)).WillOnce(Invoke([](const aos::String& certStorage) {
+        EXPECT_STREQ(certStorage.CStr(), "secureStorage");
+
+        return aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {
+            grpc::InsecureChannelCredentials(), aos::ErrorEnum::eNone};
+    }));
+
+    CertificateService service;
+
+    ASSERT_EQ(service.Init("localhost:8009", "secureStorage", tlsCredentials, false), aos::ErrorEnum::eNone);
+
+    mStub->SetCSR("secure_csr");
+
+    aos::StaticString<1024> csr;
+
+    EXPECT_EQ(service.CreateKey("node1", "online", "CN=test", "password", csr), aos::ErrorEnum::eNone);
+    EXPECT_STREQ(csr.CStr(), "secure_csr");
+}
+
+TEST_F(CertificateServiceTest, InitFailsOnMTLSCredentialsError)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetMTLSClientCredentials(_))
+        .WillOnce(
+            Return(aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {nullptr, aos::ErrorEnum::eFailed}));
+
+    CertificateService service;
+
+    EXPECT_TRUE(service.Init("localhost:8009", "secureStorage", tlsCredentials, false).Is(aos::ErrorEnum::eFailed));
+}
+
+TEST_F(CertificateServiceTest, ReconnectFailsOnMTLSCredentialsError)
+{
+    EXPECT_CALL(mTLSCredentialsMock, GetMTLSClientCredentials(_))
+        .WillOnce(
+            Return(aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {nullptr, aos::ErrorEnum::eFailed}));
+
+    EXPECT_TRUE(mService->Reconnect().Is(aos::ErrorEnum::eFailed));
+}

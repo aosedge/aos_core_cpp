@@ -18,11 +18,14 @@ set(TARGET_NAME utils_test)
 set(SOURCES
     channel.cpp
     cleanupmanager.cpp
+    cryptohelper.cpp
     exception.cpp
     exec.cpp
     filesystem.cpp
     fsplatform.cpp
     fswatcher.cpp
+    grpcclientcertlistener.cpp
+    grpchelper.cpp
     image.cpp
     json.cpp
     parser.cpp
@@ -49,3 +52,5 @@ add_test(
     LIBRARIES
     ${LIBRARIES}
 )
+
+gentlscertificates(${TARGET_PREFIX}_${TARGET_NAME} "${CMAKE_CURRENT_BINARY_DIR}/certificates")

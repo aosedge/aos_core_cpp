@@ -320,4 +320,69 @@ TEST_F(PBConvertIAMTest, ConvertCertInfoToAos)
     EXPECT_EQ(dst.mIssuer, expectedIssuer);
 }
 
+TEST_F(PBConvertIAMTest, ConvertSerialToProto)
+{
+    const uint8_t cSerial[] = {0x01, 0xab, 0xff};
+
+    StaticArray<uint8_t, crypto::cSerialNumSize> serial;
+
+    ASSERT_TRUE(serial.Assign(Array<uint8_t>(cSerial, sizeof(cSerial))).IsNone());
+
+    auto [result, err] = ConvertSerialToProto(serial);
+
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+    EXPECT_EQ(result, "01abff");
+}
+
+TEST_F(PBConvertIAMTest, ConvertPermissionsRequestToProto)
+{
+    auto result = ConvertToProto(String("secret"), String("server-id"));
+
+    EXPECT_EQ(result.secret(), "secret");
+    EXPECT_EQ(result.functional_server_id(), "server-id");
+}
+
+TEST_F(PBConvertIAMTest, ConvertPermissionsResponseToAosOverflow)
+{
+    iamanager::v7::PermissionsResponse response;
+
+    for (int i = 0; i < 1000; ++i) {
+        (*response.mutable_permissions()->mutable_permissions())["func" + std::to_string(i)] = "rw";
+    }
+
+    InstanceIdent                       ident;
+    StaticArray<FunctionPermissions, 2> permissions;
+
+    EXPECT_FALSE(ConvertToAos(response, ident, permissions).IsNone());
+}
+
+TEST_F(PBConvertIAMTest, ConvertCertInfoToAosErrors)
+{
+    CertInfo cert;
+
+    iamanager::v7::CertKeyInfo info;
+
+    info.set_serial("not-hex");
+    EXPECT_FALSE(ConvertToAos(info, cert).IsNone());
+
+    info.set_serial("");
+    info.set_issuer(std::string(1000000, 'i'));
+    EXPECT_FALSE(ConvertToAos(info, cert).IsNone());
+}
+
+TEST_F(PBConvertIAMTest, ConvertNodeInfoToProtoWithPhysicalRAMAndError)
+{
+    NodeInfo info;
+
+    info.mNodeID      = "node";
+    info.mPhysicalRAM = 4096;
+    info.mError       = Error(ErrorEnum::eFailed, "node failure");
+
+    auto result = ConvertToProto(info);
+
+    EXPECT_EQ(result.physical_ram(), 4096);
+    ASSERT_TRUE(result.has_error());
+    EXPECT_EQ(result.error().message(), "node failure");
+}
+
 } // namespace aos::common::pbconvert

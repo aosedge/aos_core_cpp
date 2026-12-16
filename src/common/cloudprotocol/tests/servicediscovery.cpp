@@ -80,4 +80,22 @@ TEST_F(CloudProtocolServiceDiscovery, DiscoveryResponse)
     EXPECT_EQ(response.mErrorCode.GetValue(), ServiceDiscoveryResponseErrorEnum::eRedirect);
 }
 
+TEST_F(CloudProtocolServiceDiscovery, DiscoveryResponseErrors)
+{
+    ServiceDiscoveryResponse response;
+
+    EXPECT_FALSE(FromJSON("not a json", response).IsNone());
+}
+
+TEST_F(CloudProtocolServiceDiscovery, ResponseErrorTypeStrings)
+{
+    EXPECT_STREQ(
+        ServiceDiscoveryResponseError(ServiceDiscoveryResponseErrorEnum::eNoError).ToString().CStr(), "NoError");
+    EXPECT_STREQ(
+        ServiceDiscoveryResponseError(ServiceDiscoveryResponseErrorEnum::eRedirect).ToString().CStr(), "Redirect");
+    EXPECT_STREQ(ServiceDiscoveryResponseError(ServiceDiscoveryResponseErrorEnum::eRepeatLater).ToString().CStr(),
+        "RepeatLater");
+    EXPECT_STREQ(ServiceDiscoveryResponseError(ServiceDiscoveryResponseErrorEnum::eError).ToString().CStr(), "Error");
+}
+
 } // namespace aos::common::cloudprotocol

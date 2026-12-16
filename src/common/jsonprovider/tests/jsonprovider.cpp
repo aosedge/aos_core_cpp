@@ -224,4 +224,27 @@ TEST_F(JSONProviderTest, NodeConfigToJSON)
     CompareNodeConfig(*parsedNodeConfig, nodeConfig);
 }
 
+TEST_F(JSONProviderTest, NodeConfigFromJSONFailsOnInvalidJSON)
+{
+    auto parsedNodeConfig = std::make_unique<NodeConfig>();
+
+    EXPECT_FALSE(mProvider.NodeConfigFromJSON("{invalid json", *parsedNodeConfig).IsNone());
+}
+
+TEST_F(JSONProviderTest, NodeConfigFromJSONFailsOnInvalidNodeConfig)
+{
+    auto parsedNodeConfig = std::make_unique<NodeConfig>();
+
+    EXPECT_FALSE(
+        mProvider.NodeConfigFromJSON(R"({"nodeGroupSubject":{"id":"no-codename"}})", *parsedNodeConfig).IsNone());
+}
+
+TEST_F(JSONProviderTest, NodeConfigToJSONFailsIfBufferIsTooSmall)
+{
+    const NodeConfig nodeConfig = CreateNodeConfig();
+    StaticString<16> nodeConfigJSON;
+
+    EXPECT_TRUE(mProvider.NodeConfigToJSON(nodeConfig, nodeConfigJSON).Is(ErrorEnum::eNoMemory));
+}
+
 } // namespace aos::common::jsonprovider

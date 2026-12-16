@@ -13,6 +13,7 @@
 #include <list>
 #include <mutex>
 #include <queue>
+#include <set>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -116,6 +117,47 @@ struct TestParams {
 
     StaticString<cFilePathLen>       mFileName;
     std::list<FSEventSubscriberStub> mSubscribers;
+};
+
+/**
+ * FS event subscriber accumulating all received events.
+ */
+class RecordingSubscriber : public fs::FSEventSubscriberItf {
+public:
+    void OnFSEvent(const String& path, const Array<fs::FSEvent>& events) override
+    {
+        std::lock_guard lock {mMutex};
+
+        for (const auto& event : events) {
+            mEvents[path.CStr()].insert(event.GetValue());
+        }
+
+        mCondVar.notify_all();
+    }
+
+    bool WaitForEvents(const std::string& path, const std::set<fs::FSEventEnum>& expected,
+        std::chrono::milliseconds timeout = std::chrono::seconds(5))
+    {
+        std::unique_lock lock {mMutex};
+
+        return mCondVar.wait_for(lock, timeout, [&] {
+            const auto& received = mEvents[path];
+
+            return std::includes(received.begin(), received.end(), expected.begin(), expected.end());
+        });
+    }
+
+    bool HasEvents(const std::string& path)
+    {
+        std::lock_guard lock {mMutex};
+
+        return !mEvents[path].empty();
+    }
+
+private:
+    std::mutex                                       mMutex;
+    std::condition_variable                          mCondVar;
+    std::map<std::string, std::set<fs::FSEventEnum>> mEvents;
 };
 
 } // namespace
@@ -310,6 +352,215 @@ TEST_F(FSWatcherTest, BufferedNotificationNotSentBeforeTimeout)
     for (auto& subscriber : param.mSubscribers) {
         EXPECT_TRUE(watcher.Unsubscribe(param.mFileName, subscriber).IsNone());
     }
+
+    ASSERT_TRUE(watcher.Stop().IsNone());
+}
+
+TEST_F(FSWatcherTest, InitFailsWithoutSupportedEvents)
+{
+    EXPECT_TRUE(mFSWatcher.Init(cPollTimeout, {}).Is(ErrorEnum::eInvalidArgument));
+    EXPECT_TRUE(mFSWatcher.Init(cPollTimeout, {static_cast<fs::FSEventEnum>(100)}).Is(ErrorEnum::eInvalidArgument));
+
+    // The watcher stays not initialized.
+    EXPECT_TRUE(mFSWatcher.Start().Is(ErrorEnum::eWrongState));
+}
+
+TEST_F(FSWatcherTest, SubscribeFailsForMissingPath)
+{
+    ASSERT_TRUE(mFSWatcher.Init(cPollTimeout, cWatchedEvents).IsNone());
+    ASSERT_TRUE(mFSWatcher.Start().IsNone());
+
+    RecordingSubscriber subscriber;
+
+    EXPECT_TRUE(mFSWatcher.Subscribe((cTestDir / "missing.txt").string().c_str(), subscriber).Is(ErrorEnum::eFailed));
+
+    ASSERT_TRUE(mFSWatcher.Stop().IsNone());
+}
+
+TEST_F(FSWatcherTest, SubscribeTwiceFailsAndUnsubscribeUnknown)
+{
+    ASSERT_TRUE(mFSWatcher.Init(cPollTimeout, cWatchedEvents).IsNone());
+    ASSERT_TRUE(mFSWatcher.Start().IsNone());
+
+    TestParams params((cTestDir / "file.txt").string(), 2);
+
+    params.CreateFile();
+
+    auto& first  = params.mSubscribers.front();
+    auto& second = params.mSubscribers.back();
+
+    ASSERT_TRUE(mFSWatcher.Subscribe(params.mFileName, first).IsNone());
+    EXPECT_TRUE(mFSWatcher.Subscribe(params.mFileName, first).Is(ErrorEnum::eAlreadyExist));
+
+    // Unknown path.
+    EXPECT_TRUE(mFSWatcher.Unsubscribe("/unknown/path", first).Is(ErrorEnum::eNotFound));
+
+    // Unsubscribing a subscriber which is not subscribed keeps the watch with the remaining subscriber.
+    EXPECT_TRUE(mFSWatcher.Unsubscribe(params.mFileName, second).IsNone());
+
+    params.WriteToFile("content");
+
+    std::vector<fs::FSEvent> events;
+
+    EXPECT_TRUE(first.WaitForEvent(params.mFileName, events).IsNone());
+
+    EXPECT_TRUE(mFSWatcher.Unsubscribe(params.mFileName, first).IsNone());
+    EXPECT_TRUE(mFSWatcher.Unsubscribe(params.mFileName, first).Is(ErrorEnum::eNotFound));
+
+    ASSERT_TRUE(mFSWatcher.Stop().IsNone());
+}
+
+TEST_F(FSWatcherTest, AllEventTypesAreMapped)
+{
+    const std::vector<fs::FSEvent> events = {fs::FSEventEnum::eAccess, fs::FSEventEnum::eModify,
+        fs::FSEventEnum::eClose, fs::FSEventEnum::eCreate, fs::FSEventEnum::eDelete, static_cast<fs::FSEventEnum>(100)};
+
+    ASSERT_TRUE(mFSWatcher.Init(cPollTimeout, events).IsNone());
+    ASSERT_TRUE(mFSWatcher.Start().IsNone());
+
+    RecordingSubscriber subscriber;
+
+    const auto dir = cTestDir.string();
+
+    ASSERT_TRUE(mFSWatcher.Subscribe(dir.c_str(), subscriber).IsNone());
+
+    const auto file = cTestDir / "events.txt";
+
+    // create + modify + close
+    {
+        std::ofstream stream(file);
+        stream << "data";
+    }
+
+    EXPECT_TRUE(
+        subscriber.WaitForEvents(dir, {fs::FSEventEnum::eCreate, fs::FSEventEnum::eModify, fs::FSEventEnum::eClose}));
+
+    // access
+    {
+        std::ifstream stream(file);
+        std::string   content;
+
+        stream >> content;
+    }
+
+    EXPECT_TRUE(subscriber.WaitForEvents(dir, {fs::FSEventEnum::eAccess}));
+
+    // delete
+    std::filesystem::remove(file);
+
+    EXPECT_TRUE(subscriber.WaitForEvents(dir, {fs::FSEventEnum::eDelete}));
+
+    // rename into the directory is reported as create
+    const auto renamed = cTestDir / "renamed.txt";
+
+    {
+        std::ofstream stream(cTestDir / "tmp.txt");
+    }
+
+    std::filesystem::rename(cTestDir / "tmp.txt", renamed);
+
+    EXPECT_TRUE(subscriber.WaitForEvents(dir, {fs::FSEventEnum::eCreate}));
+
+    EXPECT_TRUE(mFSWatcher.Unsubscribe(dir.c_str(), subscriber).IsNone());
+    ASSERT_TRUE(mFSWatcher.Stop().IsNone());
+}
+
+TEST_F(FSWatcherTest, StopWithActiveWatchOfRemovedFile)
+{
+    ASSERT_TRUE(mFSWatcher.Init(cPollTimeout, cWatchedEvents).IsNone());
+    ASSERT_TRUE(mFSWatcher.Start().IsNone());
+
+    RecordingSubscriber subscriber;
+
+    TestParams params((cTestDir / "file.txt").string(), 1);
+
+    params.CreateFile();
+
+    ASSERT_TRUE(mFSWatcher.Subscribe(params.mFileName, subscriber).IsNone());
+
+    // Watched file removed: the kernel drops the watch, Stop still has to succeed.
+    std::filesystem::remove(params.mFileName.CStr());
+
+    ASSERT_TRUE(mFSWatcher.Stop().IsNone());
+}
+
+TEST_F(FSWatcherTest, UnsubscribeAfterWatchedFileRemoved)
+{
+    ASSERT_TRUE(mFSWatcher.Init(cPollTimeout, cWatchedEvents).IsNone());
+    ASSERT_TRUE(mFSWatcher.Start().IsNone());
+
+    RecordingSubscriber subscriber;
+
+    TestParams params((cTestDir / "file.txt").string(), 1);
+
+    params.CreateFile();
+
+    ASSERT_TRUE(mFSWatcher.Subscribe(params.mFileName, subscriber).IsNone());
+
+    std::filesystem::remove(params.mFileName.CStr());
+
+    // inotify_rm_watch fails for the already removed watch, but the context is dropped anyway.
+    EXPECT_TRUE(mFSWatcher.Unsubscribe(params.mFileName, subscriber).IsNone());
+    EXPECT_TRUE(mFSWatcher.Unsubscribe(params.mFileName, subscriber).Is(ErrorEnum::eNotFound));
+
+    ASSERT_TRUE(mFSWatcher.Stop().IsNone());
+}
+
+TEST_F(FSWatcherTest, BufferedWatcherInitFailsWithZeroNotifyTimeout)
+{
+    FSBufferedWatcher watcher;
+
+    EXPECT_TRUE(watcher.Init(cPollTimeout, Duration(0), cWatchedEvents).Is(ErrorEnum::eInvalidArgument));
+    EXPECT_TRUE(watcher.Init(cPollTimeout, Time::cSeconds, {}).Is(ErrorEnum::eInvalidArgument));
+}
+
+TEST_F(FSWatcherTest, BufferedWatcherStartStopErrors)
+{
+    FSBufferedWatcher watcher;
+
+    EXPECT_FALSE(watcher.Start().IsNone());
+    EXPECT_FALSE(watcher.Stop().IsNone());
+
+    ASSERT_TRUE(watcher.Init(cPollTimeout, cNotifyTimeout, cWatchedEvents).IsNone());
+    ASSERT_TRUE(watcher.Start().IsNone());
+    EXPECT_FALSE(watcher.Start().IsNone());
+    ASSERT_TRUE(watcher.Stop().IsNone());
+}
+
+TEST_F(FSWatcherTest, BufferedWatcherUnsubscribeDropsPendingNotification)
+{
+    constexpr auto cLongNotifyTimeout = Time::cMilliseconds * 700;
+
+    FSBufferedWatcher watcher;
+
+    ASSERT_TRUE(watcher.Init(cPollTimeout, cLongNotifyTimeout, cWatchedEvents).IsNone());
+    ASSERT_TRUE(watcher.Start().IsNone());
+
+    TestParams params((cTestDir / "file.txt").string(), 2);
+
+    params.CreateFile();
+
+    auto& first  = params.mSubscribers.front();
+    auto& second = params.mSubscribers.back();
+
+    ASSERT_TRUE(watcher.Subscribe(params.mFileName, first).IsNone());
+    ASSERT_TRUE(watcher.Subscribe(params.mFileName, second).IsNone());
+
+    params.WriteToFile("content");
+
+    // The notification is buffered for the notify timeout: unsubscribe the first subscriber before it fires.
+    EXPECT_TRUE(watcher.Unsubscribe(params.mFileName, first).IsNone());
+
+    std::vector<fs::FSEvent> events;
+
+    EXPECT_TRUE(second.WaitForEvent(params.mFileName, events).IsNone());
+    EXPECT_NE(std::find(events.begin(), events.end(), fs::FSEventEnum::eModify), events.end());
+
+    EXPECT_TRUE(first.WaitForEvent(params.mFileName, events, std::chrono::milliseconds(100)).Is(ErrorEnum::eTimeout));
+
+    // Removing the last subscriber of an unknown / already notified path is fine.
+    EXPECT_TRUE(watcher.Unsubscribe(params.mFileName, second).IsNone());
+    EXPECT_TRUE(watcher.Unsubscribe("/unknown/path", second).IsNone());
 
     ASSERT_TRUE(watcher.Stop().IsNone());
 }

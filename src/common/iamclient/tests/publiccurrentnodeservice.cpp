@@ -157,3 +157,85 @@ TEST_F(PublicCurrentNodeServiceTest, Reconnect)
     err = mService->UnsubscribeListener(listener);
     EXPECT_EQ(err, aos::ErrorEnum::eNone);
 }
+
+TEST_F(PublicCurrentNodeServiceTest, InitWithTLSCredentials)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetTLSClientCredentials()).WillOnce(Invoke(&MakeInsecureCredentials));
+
+    PublicCurrentNodeService service;
+
+    ASSERT_EQ(service.Init("localhost:8005", tlsCredentials, false), aos::ErrorEnum::eNone);
+
+    mStub->SetNodeInfo("secureNode", "main");
+
+    aos::NodeInfo nodeInfo;
+
+    EXPECT_EQ(service.GetCurrentNodeInfo(nodeInfo), aos::ErrorEnum::eNone);
+    EXPECT_STREQ(nodeInfo.mNodeID.CStr(), "secureNode");
+}
+
+TEST_F(PublicCurrentNodeServiceTest, InitFailsOnTLSCredentialsError)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetTLSClientCredentials()).WillOnce(Invoke(&MakeCredentialsError));
+
+    PublicCurrentNodeService service;
+
+    EXPECT_TRUE(service.Init("localhost:8005", tlsCredentials, false).Is(aos::ErrorEnum::eFailed));
+}
+
+TEST_F(PublicCurrentNodeServiceTest, ReconnectWithTLSCredentials)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetTLSClientCredentials())
+        .WillOnce(Invoke(&MakeInsecureCredentials))
+        .WillOnce(Invoke(&MakeInsecureCredentials))
+        .WillOnce(Invoke(&MakeCredentialsError));
+
+    PublicCurrentNodeService service;
+
+    ASSERT_EQ(service.Init("localhost:8005", tlsCredentials, false), aos::ErrorEnum::eNone);
+
+    EXPECT_EQ(service.Reconnect(), aos::ErrorEnum::eNone);
+
+    mStub->SetNodeInfo("secureNode", "main");
+
+    aos::NodeInfo nodeInfo;
+
+    EXPECT_EQ(service.GetCurrentNodeInfo(nodeInfo), aos::ErrorEnum::eNone);
+    EXPECT_STREQ(nodeInfo.mNodeID.CStr(), "secureNode");
+
+    EXPECT_TRUE(service.Reconnect().Is(aos::ErrorEnum::eFailed));
+}
+
+TEST_F(PublicCurrentNodeServiceTest, MethodsFailIfServerUnavailable)
+{
+    mStub.reset();
+
+    aos::NodeInfo nodeInfo;
+
+    EXPECT_TRUE(mService->GetCurrentNodeInfo(nodeInfo).Is(aos::ErrorEnum::eRuntime));
+}
+
+TEST_F(PublicCurrentNodeServiceTest, UnsubscribeWithoutSubscription)
+{
+    NodeInfoListenerMock listener;
+
+    EXPECT_EQ(mService->UnsubscribeListener(listener), aos::ErrorEnum::eNone);
+}
+
+TEST_F(PublicCurrentNodeServiceTest, DestructorClosesActiveSubscription)
+{
+    NodeInfoListenerMock listener;
+
+    ASSERT_EQ(mService->SubscribeListener(listener), aos::ErrorEnum::eNone);
+    ASSERT_TRUE(mStub->WaitForConnection());
+
+    EXPECT_CALL(listener, OnCurrentNodeInfoChanged(_)).Times(0);
+
+    mService.reset();
+}

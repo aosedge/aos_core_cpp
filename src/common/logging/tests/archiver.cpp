@@ -146,4 +146,56 @@ TEST_F(ArchiverTest, ArchiveLongChunks)
     }
 }
 
+TEST_F(ArchiverTest, AddLogFailsIfMaxPartCountExceeded)
+{
+    Archiver archiver(mLogSender, aos::logging::Config {4, 2});
+
+    EXPECT_EQ(archiver.AddLog("aaaa"), ErrorEnum::eNone);
+    EXPECT_EQ(archiver.AddLog("bbbb"), ErrorEnum::eNone);
+    EXPECT_EQ(archiver.AddLog("cccc"), ErrorEnum::eNone);
+    EXPECT_TRUE(archiver.AddLog("dddd").Is(ErrorEnum::eInvalidArgument));
+}
+
+TEST_F(ArchiverTest, SendLogFailsIfSenderFailsOnEmptyLog)
+{
+    Archiver archiver(mLogSender, mConfig);
+
+    EXPECT_CALL(mLogSender, SendLog(_)).WillOnce(Return(ErrorEnum::eFailed));
+
+    EXPECT_TRUE(archiver.SendLog(cLogID).Is(ErrorEnum::eFailed));
+}
+
+TEST_F(ArchiverTest, SendLogFailsIfSenderFails)
+{
+    Archiver archiver(mLogSender, mConfig);
+
+    EXPECT_EQ(archiver.AddLog("message"), ErrorEnum::eNone);
+
+    EXPECT_CALL(mLogSender, SendLog(_)).WillOnce(Return(ErrorEnum::eFailed));
+
+    EXPECT_TRUE(archiver.SendLog(cLogID).Is(ErrorEnum::eFailed));
+}
+
+TEST_F(ArchiverTest, SendLogFailsIfCompressedPartDoesNotFitPushLog)
+{
+    // Pseudo random data is not compressible, so the compressed part exceeds the PushLog content capacity.
+    constexpr size_t cDataSize = 2 * 1024 * 1024;
+
+    std::string data(cDataSize, '\0');
+    uint32_t    seed = 12345;
+
+    for (auto& c : data) {
+        seed = seed * 1664525U + 1013904223U;
+        c    = static_cast<char>(seed >> 24);
+    }
+
+    Archiver archiver(mLogSender, aos::logging::Config {cDataSize, 1});
+
+    EXPECT_EQ(archiver.AddLog(data), ErrorEnum::eNone);
+
+    EXPECT_CALL(mLogSender, SendLog(_)).Times(0);
+
+    EXPECT_FALSE(archiver.SendLog(cLogID).IsNone());
+}
+
 } // namespace aos::common::logging

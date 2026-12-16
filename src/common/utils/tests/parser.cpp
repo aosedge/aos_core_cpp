@@ -128,7 +128,8 @@ TEST_F(ParserTest, ParsePortRangeAcceptsRange)
 TEST_F(ParserTest, ParsePortRangeRejectsInvalidValues)
 {
     for (const auto& value : std::vector<std::string> {"", "0", "0:10", "10:5", "1:70000", "70000", "abc",
-             "7400:", ":7650", ":", "7400::7650", "7400:7500:7600", " 80", "80 ", "+80", "80/tcp", "8o", "8080-8081"}) {
+             "7400:", ":7650", ":", "7400::7650", "7400:7500:7600", " 80", "80 ", "+80", "80/tcp", "8o", "8080-8081",
+             "123456", "7400:123456"}) {
         EXPECT_FALSE(aos::common::utils::ParsePortRange(value).has_value()) << value;
     }
 }
