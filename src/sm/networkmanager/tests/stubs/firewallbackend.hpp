@@ -128,7 +128,7 @@ public:
          */
         Error AddRule(const std::string&, const std::string& chain, const FWRule& rule) override
         {
-            if (mBackend.mFailAdd) {
+            if (const auto index = mBackend.mAddCalls++; mBackend.mFailAdd || index == mBackend.mFailAddAt) {
                 return ErrorEnum::eRuntime;
             }
 
@@ -254,7 +254,11 @@ public:
         ++mLists;
 
         if (chain == mFailList) {
-            return ErrorEnum::eRuntime;
+            if (mFailListSkip == 0) {
+                return ErrorEnum::eRuntime;
+            }
+
+            --mFailListSkip;
         }
 
         const auto it = mState.mChains.find(chain);
@@ -280,6 +284,9 @@ public:
     bool        mFailCommit {};
     bool        mFailAdd {};
     std::string mFailList;
+    size_t      mFailListSkip {};
+    size_t      mFailAddAt {static_cast<size_t>(-1)};
+    size_t      mAddCalls {};
     size_t      mCommits {};
     size_t      mLists {};
 

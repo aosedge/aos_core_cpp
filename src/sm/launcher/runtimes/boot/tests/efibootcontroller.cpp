@@ -8,6 +8,7 @@
 #include <fstream>
 #include <future>
 #include <memory>
+#include <regex>
 #include <vector>
 
 extern "C" {
@@ -115,6 +116,25 @@ protected:
                 return ErrorEnum::eNone;
             }));
         EXPECT_CALL(*mEFIVar, GetPartUUID("Boot000B")).WillOnce(Return(RetWithError<std::string> {"Boot000B-UUID"}));
+    }
+
+    void ExpectReadVariable(const std::string& name, const std::vector<uint8_t>& value)
+    {
+        EXPECT_CALL(*mEFIVar, ReadVariable(name, _, _))
+            .WillOnce(Invoke([value](const std::string&, std::vector<uint8_t>& data, uint32_t& attributes) {
+                data       = value;
+                attributes = 0;
+
+                return ErrorEnum::eNone;
+            }));
+    }
+
+    void InitController()
+    {
+        SetGetPartitionInfoExpectation();
+
+        auto err = mBootController.Init(mBootConfig);
+        ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
     }
 
     BootConfig                            mBootConfig;
@@ -358,6 +378,281 @@ TEST_F(EFIBootControllerTest, SetBootOKAlreadyHasCorrectOrder)
 
     err = mBootController.SetBootOK();
     EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(EFIBootControllerTest, InitFailsOnReadEFIVariablesError)
+{
+    EXPECT_CALL(*mEFIVar, GetAllVariables)
+        .WillOnce(Return(RetWithError<std::vector<std::string>> {{}, ErrorEnum::eFailed}));
+    EXPECT_CALL(*mMockPartitionManager, GetPartInfo("/dev/sda1", _)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mMockPartitionManager, GetPartInfo("/dev/sda2", _)).WillOnce(Return(ErrorEnum::eNone));
+
+    auto err = mBootController.Init(mBootConfig);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(EFIBootControllerTest, InitFailsOnGetPartInfoError)
+{
+    EXPECT_CALL(*mMockPartitionManager, GetPartInfo("/dev/sda1", _)).WillOnce(Return(ErrorEnum::eNotFound));
+
+    auto err = mBootController.Init(mBootConfig);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(EFIBootControllerTest, InitFailsOnCreateBootEntryError)
+{
+    EXPECT_CALL(*mEFIVar, GetAllVariables).WillOnce(Return(std::vector<std::string> {}));
+    EXPECT_CALL(*mMockPartitionManager, GetPartInfo("/dev/sda1", _)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mMockPartitionManager, GetPartInfo("/dev/sda2", _)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mEFIVar, CreateBootEntry(_, _, _, 0)).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto err = mBootController.Init(mBootConfig);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(EFIBootControllerTest, InitFailsOnReadBootOrderError)
+{
+    EXPECT_CALL(*mEFIVar, GetAllVariables).WillOnce(Return(std::vector<std::string> {}));
+    EXPECT_CALL(*mMockPartitionManager, GetPartInfo("/dev/sda1", _)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mMockPartitionManager, GetPartInfo("/dev/sda2", _)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mEFIVar, CreateBootEntry).Times(2).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mEFIVar, ReadVariable("BootOrder", _, _)).WillOnce(Return(ErrorEnum::eNotFound));
+
+    auto err = mBootController.Init(mBootConfig);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(EFIBootControllerTest, InitSkipsNotBootVariablesAndEntriesWithPartUUIDError)
+{
+    EXPECT_CALL(*mEFIVar, GetAllVariables)
+        .WillOnce(Return(std::vector<std::string> {"BootOrder", "Timeout", "Boot000A", "Boot000B", "Boot000C"}));
+
+    EXPECT_CALL(*mMockPartitionManager, GetPartInfo("/dev/sda1", _))
+        .WillOnce(Invoke([](const std::string&, PartInfo& partInfo) {
+            partInfo.mPartUUID = "Boot000A-UUID";
+
+            return ErrorEnum::eNone;
+        }));
+    EXPECT_CALL(*mMockPartitionManager, GetPartInfo("/dev/sda2", _))
+        .WillOnce(Invoke([](const std::string&, PartInfo& partInfo) {
+            partInfo.mPartUUID = "Boot000B-UUID";
+
+            return ErrorEnum::eNone;
+        }));
+
+    EXPECT_CALL(*mEFIVar, GetPartUUID("Boot000A")).WillOnce(Return(RetWithError<std::string> {"Boot000A-UUID"}));
+    // Entry without partition UUID is used as is, the partition doesn't match it.
+    EXPECT_CALL(*mEFIVar, GetPartUUID("Boot000B"))
+        .WillOnce(Return(RetWithError<std::string> {"", ErrorEnum::eNotFound}));
+    // Entry with unreadable partition UUID is ignored: its ID is taken by the next created entry.
+    EXPECT_CALL(*mEFIVar, GetPartUUID("Boot000C")).WillOnce(Return(RetWithError<std::string> {"", ErrorEnum::eFailed}));
+
+    EXPECT_CALL(*mEFIVar, CreateBootEntry(_, _, _, 12)).WillOnce(Return(ErrorEnum::eNone));
+
+    ExpectReadVariable("BootOrder", {0x0A, 0x00, 0x0B, 0x00});
+    EXPECT_CALL(
+        *mEFIVar, WriteGlobalGuidVariable("BootOrder", std::vector<uint8_t> {0x0C, 0x00, 0x0A, 0x00, 0x0B, 0x00}))
+        .WillOnce(Return(ErrorEnum::eNone));
+
+    auto err = mBootController.Init(mBootConfig);
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_CALL(*mEFIVar, ReadVariable("BootOrder", _, _))
+        .WillOnce(Invoke([](const std::string&, std::vector<uint8_t>& data, uint32_t&) {
+            data = {0x0C, 0x00};
+
+            return ErrorEnum::eNone;
+        }));
+
+    size_t mainBoot = 0;
+
+    Tie(mainBoot, err) = mBootController.GetMainBoot();
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+    EXPECT_EQ(mainBoot, 1u);
+}
+
+TEST_F(EFIBootControllerTest, InitDetectsPartitionPrefixFromCmdline)
+{
+    mBootConfig.mDetectMode = BootDetectModeEnum::eAuto;
+    mBootConfig.mPartitions = {"1", "2"};
+
+    // The result depends on /proc/cmdline of the host: the expectation follows its documented behaviour.
+    std::string cmdline;
+
+    if (std::ifstream file("/proc/cmdline"); file.is_open()) {
+        std::getline(file, cmdline);
+    } else {
+        auto err = mBootController.Init(mBootConfig);
+        EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+        return;
+    }
+
+    std::smatch match;
+
+    if (const std::regex rootRegex(R"(root=([^ \t]+))"); !std::regex_search(cmdline, match, rootRegex)) {
+        auto err = mBootController.Init(mBootConfig);
+        EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+
+        return;
+    }
+
+    std::string prefix = match[1];
+
+    while (!prefix.empty() && std::isdigit(static_cast<unsigned char>(prefix.back()))) {
+        prefix.pop_back();
+    }
+
+    EXPECT_CALL(*mEFIVar, GetAllVariables).WillOnce(Return(std::vector<std::string> {}));
+    EXPECT_CALL(*mMockPartitionManager, GetPartInfo(prefix + "1", _)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mMockPartitionManager, GetPartInfo(prefix + "2", _)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mEFIVar, CreateBootEntry).Times(2).WillRepeatedly(Return(ErrorEnum::eNone));
+    ExpectReadVariable("BootOrder", {});
+    EXPECT_CALL(*mEFIVar, WriteGlobalGuidVariable("BootOrder", std::vector<uint8_t> {0x00, 0x00, 0x01, 0x00}))
+        .WillOnce(Return(ErrorEnum::eNone));
+
+    auto err = mBootController.Init(mBootConfig);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    std::vector<std::string> devices;
+
+    err = mBootController.GetPartitionDevices(devices);
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+    EXPECT_EQ(devices, (std::vector<std::string> {prefix + "1", prefix + "2"}));
+}
+
+TEST_F(EFIBootControllerTest, InitWithRealDependenciesFailsForMissingPartitionDevice)
+{
+    EFIBootController controller;
+
+    mBootConfig.mPartitions = {"/dev/aos-unit-test-missing-device"};
+
+    auto err = controller.Init(mBootConfig);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(EFIBootControllerTest, GetCurrentBootFailsOnReadError)
+{
+    InitController();
+
+    EXPECT_CALL(*mEFIVar, ReadVariable("BootCurrent", _, _)).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto [currentBoot, err] = mBootController.GetCurrentBoot();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(EFIBootControllerTest, GetCurrentBootFailsOnInvalidVariableSize)
+{
+    InitController();
+
+    for (const auto& value : {std::vector<uint8_t> {}, std::vector<uint8_t> {0x0A, 0x00, 0x0B, 0x00}}) {
+        ExpectReadVariable("BootCurrent", value);
+
+        auto [currentBoot, err] = mBootController.GetCurrentBoot();
+        EXPECT_TRUE(err.Is(ErrorEnum::eInvalidArgument)) << tests::utils::ErrorToStr(err);
+    }
+}
+
+TEST_F(EFIBootControllerTest, GetCurrentBootFromUnknownPartitionReturnsFirst)
+{
+    InitController();
+
+    ExpectReadVariable("BootCurrent", {0x01, 0x00});
+
+    auto [currentBoot, err] = mBootController.GetCurrentBoot();
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+    EXPECT_EQ(currentBoot, 0u);
+}
+
+TEST_F(EFIBootControllerTest, GetMainBootFailsOnReadError)
+{
+    InitController();
+
+    EXPECT_CALL(*mEFIVar, ReadVariable("BootOrder", _, _)).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto [mainBoot, err] = mBootController.GetMainBoot();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(EFIBootControllerTest, GetMainBootFailsOnEmptyBootOrder)
+{
+    InitController();
+
+    ExpectReadVariable("BootOrder", {});
+
+    auto [mainBoot, err] = mBootController.GetMainBoot();
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(EFIBootControllerTest, SetMainBootFailsOnWriteError)
+{
+    InitController();
+
+    EXPECT_CALL(*mEFIVar, WriteGlobalGuidVariable("BootNext", _)).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto err = mBootController.SetMainBoot(0);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(EFIBootControllerTest, SetBootOKFailsOnReadBootOrderError)
+{
+    InitController();
+
+    EXPECT_CALL(*mEFIVar, ReadVariable("BootOrder", _, _)).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto err = mBootController.SetBootOK();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(EFIBootControllerTest, SetBootOKFailsOnReadBootCurrentError)
+{
+    InitController();
+
+    ExpectReadVariable("BootOrder", {0x0A, 0x00});
+    EXPECT_CALL(*mEFIVar, ReadVariable("BootCurrent", _, _)).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto err = mBootController.SetBootOK();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(EFIBootControllerTest, SetBootOKDoesNothingIfCurrentIsNotInBootOrder)
+{
+    InitController();
+
+    ExpectReadVariable("BootOrder", {0x01, 0x00, 0x0B, 0x00});
+    ExpectReadVariable("BootCurrent", {0x0A, 0x00});
+
+    EXPECT_CALL(*mEFIVar, WriteGlobalGuidVariable).Times(0);
+
+    auto err = mBootController.SetBootOK();
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(EFIBootControllerTest, SetBootOKDoesNothingIfCurrentIsAlreadyFirst)
+{
+    InitController();
+
+    ExpectReadVariable("BootOrder", {0x0A, 0x00, 0x01, 0x00, 0x0B, 0x00});
+    ExpectReadVariable("BootCurrent", {0x0A, 0x00});
+
+    EXPECT_CALL(*mEFIVar, WriteGlobalGuidVariable).Times(0);
+
+    auto err = mBootController.SetBootOK();
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(EFIBootControllerTest, SetBootOKFailsOnWriteError)
+{
+    InitController();
+
+    ExpectReadVariable("BootOrder", {0x01, 0x00, 0x0A, 0x00});
+    ExpectReadVariable("BootCurrent", {0x0A, 0x00});
+
+    EXPECT_CALL(*mEFIVar, WriteGlobalGuidVariable("BootOrder", std::vector<uint8_t> {0x0A, 0x00, 0x01, 0x00}))
+        .WillOnce(Return(ErrorEnum::eFailed));
+
+    auto err = mBootController.SetBootOK();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
 }
 
 } // namespace aos::sm::launcher

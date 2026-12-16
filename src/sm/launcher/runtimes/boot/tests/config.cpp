@@ -93,4 +93,14 @@ TEST_F(BootRuntimeConfigTest, ParseConfig)
     EXPECT_EQ(bootConfig.mVersionFile, "/custom/version/file");
 }
 
+TEST_F(BootRuntimeConfigTest, ParseConfigFailsOnInvalidDetectMode)
+{
+    mRuntimeConfig.mConfig->set("detectMode", "unknown");
+
+    BootConfig bootConfig;
+
+    auto err = ParseConfig(mRuntimeConfig, bootConfig);
+    EXPECT_FALSE(err.IsNone());
+}
+
 } // namespace aos::sm::launcher

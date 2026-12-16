@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <sys/stat.h>
+
 #include <filesystem>
 #include <fstream>
 
@@ -138,6 +140,93 @@ TEST_F(ImageManagerTest, UnpackLayer)
 
     EXPECT_EQ(unpackedDigest, layerDigest.c_str())
         << "Unpacked layer digest mismatch, expected: " << layerDigest.c_str() << ", got: " << unpackedDigest.CStr();
+}
+
+TEST_F(ImageManagerTest, UnsupportedMediaTypeIsRejected)
+{
+    const auto unpackedPath = std::filesystem::path(cTestDirRoot) / "unpacked";
+
+    auto err = mImageHandler.UnpackLayer("archive.tar", unpackedPath.string().c_str(), "application/unknown");
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotSupported)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_FALSE(std::filesystem::exists(unpackedPath));
+
+    auto [size, sizeErr] = mImageHandler.GetUnpackedLayerSize("archive.tar", "application/unknown");
+    EXPECT_TRUE(sizeErr.Is(ErrorEnum::eNotSupported)) << tests::utils::ErrorToStr(sizeErr);
+    EXPECT_EQ(size, 0);
+}
+
+TEST_F(ImageManagerTest, UnpackLayerFailsIfArchiveDoesNotExist)
+{
+    const auto unpackedPath = std::filesystem::path(cTestDirRoot) / "unpacked";
+
+    auto err = mImageHandler.UnpackLayer(
+        "not_existing_archive.tar.gz", unpackedPath.string().c_str(), oci::cMediaTypeLayerTarGZip);
+    EXPECT_FALSE(err.IsNone());
+}
+
+TEST_F(ImageManagerTest, GetUnpackedLayerSizeFailsIfArchiveDoesNotExist)
+{
+    auto [size, err] = mImageHandler.GetUnpackedLayerSize("not_existing_archive.tar", oci::cMediaTypeLayerTar);
+
+    EXPECT_FALSE(err.IsNone());
+    EXPECT_EQ(size, 0);
+}
+
+TEST_F(ImageManagerTest, UnpackLayerHandlesOCIWhiteouts)
+{
+    const auto layerPath = std::filesystem::path(cTestDirRoot) / "whiteout-layer";
+
+    std::filesystem::create_directories(layerPath / "dir");
+
+    CreateFileWithContent(layerPath / "dir" / "kept.txt", "kept");
+    CreateFileWithContent(layerPath / "dir" / ".wh.removed.txt", "");
+
+    const auto archivePath = std::filesystem::path(cTestDirRoot) / "whiteout.tar.gz";
+
+    CreateTarGzArchive(layerPath, archivePath);
+
+    const auto unpackedPath = std::filesystem::path(cTestDirRoot) / "whiteout-unpacked";
+
+    auto err
+        = mImageHandler.UnpackLayer(archivePath.c_str(), unpackedPath.string().c_str(), oci::cMediaTypeLayerTarGZip);
+
+    // Whiteout conversion creates a character device node, which depends on the privileges of the test runner:
+    // either the node is created and the marker removed, or the conversion reports an error.
+    if (err.IsNone()) {
+        struct stat st { };
+
+        ASSERT_EQ(lstat((unpackedPath / "dir" / "removed.txt").c_str(), &st), 0);
+        EXPECT_TRUE(S_ISCHR(st.st_mode));
+        EXPECT_FALSE(std::filesystem::exists(unpackedPath / "dir" / ".wh.removed.txt"));
+    } else {
+        EXPECT_FALSE(std::filesystem::exists(unpackedPath / "dir" / "removed.txt"));
+        EXPECT_TRUE(std::filesystem::exists(unpackedPath / "dir" / ".wh.removed.txt"));
+    }
+
+    EXPECT_TRUE(std::filesystem::exists(unpackedPath / "dir" / "kept.txt"));
+}
+
+TEST_F(ImageManagerTest, UnpackLayerHandlesOCIOpaqueWhiteout)
+{
+    const auto layerPath = std::filesystem::path(cTestDirRoot) / "opaque-layer";
+
+    std::filesystem::create_directories(layerPath / "dir");
+
+    CreateFileWithContent(layerPath / "dir" / ".wh..wh..opq", "");
+
+    const auto archivePath = std::filesystem::path(cTestDirRoot) / "opaque.tar.gz";
+
+    CreateTarGzArchive(layerPath, archivePath);
+
+    const auto unpackedPath = std::filesystem::path(cTestDirRoot) / "opaque-unpacked";
+
+    auto err
+        = mImageHandler.UnpackLayer(archivePath.c_str(), unpackedPath.string().c_str(), oci::cMediaTypeLayerTarGZip);
+
+    // Setting the trusted.overlay.opaque attribute requires CAP_SYS_ADMIN: without it the conversion fails and the
+    // marker file stays in place, with it the marker is removed.
+    EXPECT_EQ(err.IsNone(), !std::filesystem::exists(unpackedPath / "dir" / ".wh..wh..opq"));
 }
 
 } // namespace aos::sm::imagemanager

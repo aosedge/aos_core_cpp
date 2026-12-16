@@ -66,4 +66,12 @@ TEST_F(RootfsRuntimeConfigTest, RootfsConfig)
     EXPECT_EQ(mRootfsConfig.mHealthCheckServices[1], "service2");
 }
 
+TEST_F(RootfsRuntimeConfigTest, InvalidHealthCheckServicesFail)
+{
+    mConfig.mConfig->set("healthCheckServices", "service1");
+
+    auto err = ParseConfig(mConfig, mRootfsConfig);
+    EXPECT_FALSE(err.IsNone());
+}
+
 } // namespace aos::sm::launcher

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -68,6 +69,30 @@ public:
     MOCK_METHOD(RetWithError<size_t>, GetMainBoot, (), (const, override));
     MOCK_METHOD(Error, SetMainBoot, (size_t index), (override));
     MOCK_METHOD(Error, SetBootOK, (), (override));
+};
+
+class InstanceStatusReceiverFailingStub : public InstanceStatusReceiverStub {
+public:
+    Error OnInstancesStatusesReceived(const Array<InstanceStatus>& statuses) override
+    {
+        if (mFailStatuses) {
+            return ErrorEnum::eFailed;
+        }
+
+        return InstanceStatusReceiverStub::OnInstancesStatusesReceived(statuses);
+    }
+
+    Error RebootRequired(const String& runtimeID) override
+    {
+        if (mFailReboot) {
+            return ErrorEnum::eFailed;
+        }
+
+        return InstanceStatusReceiverStub::RebootRequired(runtimeID);
+    }
+
+    std::atomic_bool mFailStatuses {};
+    std::atomic_bool mFailReboot {};
 };
 
 class TestBootRuntime : public BootRuntime {
@@ -193,6 +218,156 @@ protected:
             .WillRepeatedly(DoAll(SetArgReferee<0>(mNodeInfo), Return(ErrorEnum::eNone)));
     }
 
+    void WriteFile(const std::filesystem::path& path, const std::string& content)
+    {
+        std::ofstream file(path);
+
+        file << content;
+    }
+
+    // Installed instance on the first partition is stored: the version is not read from the partition.
+    void WriteInstalled(size_t partitionIndex = 0)
+    {
+        WriteFile(cInstalledInstance,
+            R"({
+            "itemId": "boot",
+            "subjectId": "nodeType",
+            "instance": 0,
+            "manifestDigest": "installedDigest",
+            "state": "active",
+            "version": "1.0.0",
+            "partitionIndex": )"
+                + std::to_string(partitionIndex) + R"(,
+            "persistent": true
+        })");
+    }
+
+    void WritePending(const std::string& state, size_t partitionIndex)
+    {
+        WriteFile(cPendingInstance,
+            R"({
+            "itemId": "updateItem1",
+            "subjectId": "updateSubject1",
+            "instance": 1,
+            "manifestDigest": "updateDigest",
+            "state": ")"
+                + state + R"(",
+            "version": "1.0.1",
+            "partitionIndex": )"
+                + std::to_string(partitionIndex) + "}");
+    }
+
+    void ExpectBootState(size_t current = 0, size_t main = 0)
+    {
+        EXPECT_CALL(*mMockBootController, GetCurrentBoot).WillRepeatedly(Return(current));
+        EXPECT_CALL(*mMockBootController, GetMainBoot).WillRepeatedly(Return(main));
+        EXPECT_CALL(*mMockBootController, SetBootOK).WillRepeatedly(Return(ErrorEnum::eNone));
+    }
+
+    // Expects reading of the version from the first partition. The version file is created with the given content.
+    void ExpectVersionRead(const std::string& versionFileContent)
+    {
+        EXPECT_CALL(*mPartitionManager, GetPartInfo(cPartition1.string(), _))
+            .WillOnce(DoAll(SetArgReferee<1>(mBootAPartition), Return(ErrorEnum::eNone)));
+        EXPECT_CALL(*mPartitionManager, Mount(mBootAPartition, cBootPartitionMountDir.string(), _))
+            .WillOnce(Invoke([this, versionFileContent](const PartInfo&, const std::string&, int) {
+                std::filesystem::create_directory(cBootPartitionMountDir);
+
+                if (!versionFileContent.empty()) {
+                    WriteFile(cBootPartitionMountDir / "version.txt", versionFileContent);
+                }
+
+                return ErrorEnum::eNone;
+            }));
+        EXPECT_CALL(*mPartitionManager, Unmount(cBootPartitionMountDir.string())).WillOnce(Return(ErrorEnum::eNone));
+    }
+
+    Error InitRuntime()
+    {
+        return mBootRuntime.Init(
+            mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver, mSystemdConn);
+    }
+
+    void InitRuntimeAndExpectOK()
+    {
+        auto err = InitRuntime();
+        ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+    }
+
+    void StartRuntimeAndExpectOK()
+    {
+        InitRuntimeAndExpectOK();
+
+        auto err = mBootRuntime.Start();
+        ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+    }
+
+    // Starts runtime with the installed instance on the first partition.
+    void StartRuntimeWithInstalled()
+    {
+        WriteInstalled();
+        ExpectBootState();
+
+        StartRuntimeAndExpectOK();
+
+        std::vector<InstanceStatus> statuses;
+
+        ASSERT_TRUE(mStatusReceiver.GetStatuses(statuses, std::chrono::seconds(1)).IsNone());
+    }
+
+    std::unique_ptr<InstanceInfo> CreateUpdateInstance() const
+    {
+        auto instance             = std::make_unique<InstanceInfo>();
+        instance->mManifestDigest = "updateDigest";
+        instance->mItemID         = "item1";
+        instance->mSubjectID      = "subject1";
+        instance->mInstance       = 1;
+        instance->mType           = UpdateItemTypeEnum::eComponent;
+
+        return instance;
+    }
+
+    void ExpectManifestBlob()
+    {
+        EXPECT_CALL(mItemInfoProvider, GetBlobPath(String("updateDigest"), _))
+            .WillOnce(DoAll(SetArgReferee<1>(String("oci/manifest.json")), Return(ErrorEnum::eNone)));
+    }
+
+    void ExpectManifest(size_t layers = 1)
+    {
+        EXPECT_CALL(mOCISpec, LoadImageManifest(String("oci/manifest.json"), _))
+            .WillOnce(Invoke([layers](const String&, aos::oci::ImageManifest& manifest) {
+                for (size_t i = 0; i < layers; i++) {
+                    manifest.mLayers.EmplaceBack();
+                    manifest.mLayers.Back().mDigest = "layerDigest";
+                }
+
+                return ErrorEnum::eNone;
+            }));
+    }
+
+    void ExpectLayerBlob(bool createArchive = true)
+    {
+        EXPECT_CALL(mItemInfoProvider, GetBlobPath(String("layerDigest"), _))
+            .WillOnce(Invoke([this, createArchive](const String&, String& path) {
+                if (createArchive) {
+                    CreateUpdateImageArchive(cPartition2);
+                } else {
+                    WriteFile(cUpdateImageArchivePath, "not a gzip archive");
+                }
+
+                path = cUpdateImageArchivePath.c_str();
+
+                return ErrorEnum::eNone;
+            }));
+    }
+
+    void ExpectInstallImage(const Error& result = ErrorEnum::eNone)
+    {
+        EXPECT_CALL(*mPartitionManager, InstallImage(cUpdateImage.string(), mBootBPartition.mDevice))
+            .WillOnce(Return(result));
+    }
+
     PartInfo                                   mBootAPartition;
     PartInfo                                   mBootBPartition;
     NodeInfo                                   mNodeInfo;
@@ -200,7 +375,7 @@ protected:
     iamclient::CurrentNodeInfoProviderMock     mCurrentNodeInfoProvider;
     common::imagemanager::ItemInfoProviderMock mItemInfoProvider;
     oci::OCISpecMock                           mOCISpec;
-    InstanceStatusReceiverStub                 mStatusReceiver;
+    InstanceStatusReceiverFailingStub          mStatusReceiver;
     sm::utils::SystemdConnMock                 mSystemdConn;
     std::shared_ptr<PartitionManagerMock>      mPartitionManager {std::make_shared<PartitionManagerMock>()};
     std::shared_ptr<MockBootController>        mMockBootController {std::make_shared<MockBootController>()};
@@ -589,6 +764,767 @@ TEST_F(BootRuntimeTest, StartInstance)
 
     err = mBootRuntime.Stop();
     ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, InitFailsOnInvalidConfig)
+{
+    mConfig.mConfig->set("detectMode", "unknown");
+
+    auto err = InitRuntime();
+    EXPECT_FALSE(err.IsNone());
+}
+
+TEST_F(BootRuntimeTest, InitFailsOnGetNodeInfoError)
+{
+    EXPECT_CALL(mCurrentNodeInfoProvider, GetCurrentNodeInfo).WillOnce(Return(ErrorEnum::eNotFound));
+
+    auto err = InitRuntime();
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, InitFailsOnNodeWithoutCPUs)
+{
+    mNodeInfo.mCPUs.Clear();
+
+    EXPECT_CALL(mCurrentNodeInfoProvider, GetCurrentNodeInfo)
+        .WillOnce(DoAll(SetArgReferee<0>(mNodeInfo), Return(ErrorEnum::eNone)));
+
+    auto err = InitRuntime();
+    EXPECT_TRUE(err.Is(ErrorEnum::eInvalidArgument)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, StartFailsOnBootControllerInitError)
+{
+    EXPECT_CALL(*mMockBootController, Init).WillOnce(Return(ErrorEnum::eFailed));
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, StartFailsOnSetBootOKError)
+{
+    EXPECT_CALL(*mMockBootController, SetBootOK).WillOnce(Return(ErrorEnum::eFailed));
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, StartFailsOnGetPartitionDevicesError)
+{
+    EXPECT_CALL(*mMockBootController, SetBootOK).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mMockBootController, GetPartitionDevices).WillOnce(Return(ErrorEnum::eNotFound));
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, StartFailsOnWrongNumberOfPartitions)
+{
+    EXPECT_CALL(*mMockBootController, SetBootOK).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mMockBootController, GetPartitionDevices)
+        .WillOnce(DoAll(SetArgReferee<0>(std::vector<std::string> {cPartition1.string()}), Return(ErrorEnum::eNone)));
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, StartFailsOnGetCurrentBootError)
+{
+    EXPECT_CALL(*mMockBootController, SetBootOK).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mMockBootController, GetCurrentBoot).WillOnce(Return(RetWithError<size_t>(0, ErrorEnum::eNotFound)));
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, StartFailsOnGetMainBootError)
+{
+    EXPECT_CALL(*mMockBootController, SetBootOK).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mMockBootController, GetCurrentBoot).WillOnce(Return(0u));
+    EXPECT_CALL(*mMockBootController, GetMainBoot).WillOnce(Return(RetWithError<size_t>(0, ErrorEnum::eNotFound)));
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, StartFailsIfMountDirCantBeCreated)
+{
+    ExpectBootState();
+
+    // Working directory is placed inside a regular file.
+    WriteFile(cTestDir / "file", "");
+    mConfig.mConfig->set("workingDir", (cTestDir / "file" / "workdir").string());
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_FALSE(err.IsNone());
+}
+
+TEST_F(BootRuntimeTest, StartFailsOnGetPartInfoError)
+{
+    ExpectBootState();
+
+    EXPECT_CALL(*mPartitionManager, GetPartInfo(cPartition1.string(), _)).WillOnce(Return(ErrorEnum::eFailed));
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_FALSE(std::filesystem::exists(cBootPartitionMountDir));
+}
+
+TEST_F(BootRuntimeTest, StartFailsOnMountError)
+{
+    ExpectBootState();
+
+    EXPECT_CALL(*mPartitionManager, GetPartInfo(cPartition1.string(), _))
+        .WillOnce(DoAll(SetArgReferee<1>(mBootAPartition), Return(ErrorEnum::eNone)));
+    EXPECT_CALL(*mPartitionManager, Mount).WillOnce(Return(ErrorEnum::eFailed));
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_FALSE(std::filesystem::exists(cBootPartitionMountDir));
+}
+
+TEST_F(BootRuntimeTest, StartFailsIfVersionFileIsMissing)
+{
+    ExpectBootState();
+    ExpectVersionRead("");
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, StartFailsOnInvalidVersionFileFormat)
+{
+    ExpectBootState();
+    ExpectVersionRead("1.0.0\n");
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, StartFailsIfVersionIsTooLong)
+{
+    ExpectBootState();
+    ExpectVersionRead("VERSION=\"" + std::string(256, '1') + "\"\n");
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_FALSE(err.IsNone());
+}
+
+TEST_F(BootRuntimeTest, StartSucceedsIfUnmountFails)
+{
+    ExpectBootState();
+
+    EXPECT_CALL(*mPartitionManager, GetPartInfo(cPartition1.string(), _))
+        .WillOnce(DoAll(SetArgReferee<1>(mBootAPartition), Return(ErrorEnum::eNone)));
+    EXPECT_CALL(*mPartitionManager, Mount).WillOnce(Invoke([this](const PartInfo&, const std::string&, int) {
+        std::filesystem::create_directory(cBootPartitionMountDir);
+        WriteFile(cBootPartitionMountDir / "version.txt", "VERSION=\"2.0.0\"\n");
+
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(*mPartitionManager, Unmount).WillOnce(Return(ErrorEnum::eFailed));
+
+    StartRuntimeAndExpectOK();
+
+    std::vector<InstanceStatus> statuses;
+
+    auto err = mStatusReceiver.GetStatuses(statuses, std::chrono::seconds(1));
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    ASSERT_EQ(statuses.size(), 1u);
+    EXPECT_STREQ(statuses[0].mVersion.CStr(), "2.0.0");
+}
+
+TEST_F(BootRuntimeTest, StartFailsIfInstalledDataCantBeStored)
+{
+    ExpectBootState();
+
+    EXPECT_CALL(*mPartitionManager, GetPartInfo(cPartition1.string(), _))
+        .WillOnce(DoAll(SetArgReferee<1>(mBootAPartition), Return(ErrorEnum::eNone)));
+    EXPECT_CALL(*mPartitionManager, Mount).WillOnce(Invoke([this](const PartInfo&, const std::string&, int) {
+        std::filesystem::create_directory(cBootPartitionMountDir);
+        WriteFile(cBootPartitionMountDir / "version.txt", "VERSION=\"2.0.0\"\n");
+
+        // Installed data can't be written to a directory.
+        std::filesystem::create_directory(cInstalledInstance);
+
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(*mPartitionManager, Unmount).WillOnce(Return(ErrorEnum::eNone));
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, StartFailsOnInvalidInstalledData)
+{
+    ExpectBootState();
+
+    for (const auto& content : {"not a json", R"({"itemId": "boot"})"}) {
+        WriteFile(cInstalledInstance, content);
+
+        InitRuntimeAndExpectOK();
+
+        auto err = mBootRuntime.Start();
+        EXPECT_FALSE(err.IsNone()) << content;
+    }
+}
+
+TEST_F(BootRuntimeTest, StartFailsOnInvalidPendingData)
+{
+    WriteInstalled();
+    WriteFile(cPendingInstance, "not a json");
+    ExpectBootState();
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_FALSE(err.IsNone());
+}
+
+TEST_F(BootRuntimeTest, StartSucceedsIfStatusesCantBeSent)
+{
+    WriteInstalled();
+    ExpectBootState();
+
+    mStatusReceiver.mFailStatuses = true;
+
+    StartRuntimeAndExpectOK();
+}
+
+TEST_F(BootRuntimeTest, UpdateIsFailedIfHealthCheckFails)
+{
+    WriteInstalled();
+    WritePending("activating", 1);
+    ExpectBootState(1, 1);
+
+    mConfig.mConfig->set("healthCheckServices", Poco::makeShared<Poco::JSON::Array>());
+    mConfig.mConfig->getArray("healthCheckServices")->add("sm");
+
+    EXPECT_CALL(mSystemdConn, GetUnitStatus("sm")).WillRepeatedly(Invoke([](const auto&) {
+        sm::utils::UnitStatus status;
+
+        status.mName        = "sm";
+        status.mActiveState = sm::utils::UnitStateEnum::eFailed;
+
+        return RetWithError<sm::utils::UnitStatus>(status, ErrorEnum::eNone);
+    }));
+
+    // Installed partition is restored from the pending one: boot partitions are synchronized back.
+    EXPECT_CALL(*mPartitionManager, CopyDevice(cPartition1.string(), cPartition2.string()))
+        .WillOnce(Return(ErrorEnum::eNone));
+
+    StartRuntimeAndExpectOK();
+
+    std::vector<InstanceStatus> statuses;
+
+    auto err = mStatusReceiver.GetStatuses(statuses, std::chrono::seconds(1));
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    ASSERT_EQ(statuses.size(), 2u);
+    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eFailed);
+    EXPECT_STREQ(statuses[0].mManifestDigest.CStr(), "updateDigest");
+    EXPECT_EQ(statuses[1].mState, InstanceStateEnum::eActive);
+    EXPECT_STREQ(statuses[1].mManifestDigest.CStr(), "installedDigest");
+
+    EXPECT_FALSE(std::filesystem::exists(cPendingInstance));
+}
+
+TEST_F(BootRuntimeTest, UpdateFailedOnStartFailsOnSyncError)
+{
+    WriteInstalled();
+    WritePending("failed", 1);
+    ExpectBootState();
+
+    EXPECT_CALL(*mPartitionManager, CopyDevice).WillOnce(Return(ErrorEnum::eFailed));
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_FALSE(std::filesystem::exists(cPendingInstance));
+}
+
+TEST_F(BootRuntimeTest, UpdateFailedOnStartFailsOnInvalidPartitionIndex)
+{
+    WriteInstalled();
+    WritePending("failed", 5);
+    ExpectBootState();
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_FALSE(err.IsNone());
+}
+
+TEST_F(BootRuntimeTest, UpdateOnAnotherPartitionRequestsReboot)
+{
+    WriteInstalled();
+    WritePending("activating", 1);
+    ExpectBootState();
+
+    EXPECT_CALL(*mMockBootController, SetMainBoot(1)).WillOnce(Return(ErrorEnum::eNone));
+
+    StartRuntimeAndExpectOK();
+
+    std::vector<InstanceStatus> statuses;
+
+    auto err = mStatusReceiver.GetStatuses(statuses, std::chrono::seconds(1));
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    ASSERT_EQ(statuses.size(), 2u);
+    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eActivating);
+    EXPECT_STREQ(statuses[0].mManifestDigest.CStr(), "updateDigest");
+    EXPECT_EQ(statuses[1].mState, InstanceStateEnum::eActive);
+
+    std::vector<StaticString<cIDLen>> runtimesToReboot;
+
+    err = mStatusReceiver.GetRuntimesToReboot(runtimesToReboot, std::chrono::seconds(1));
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    ASSERT_EQ(runtimesToReboot.size(), 1u);
+    EXPECT_STREQ(runtimesToReboot[0].CStr(), cRuntimeID);
+
+    EXPECT_TRUE(std::filesystem::exists(cPendingInstance));
+}
+
+TEST_F(BootRuntimeTest, UpdateOnAnotherPartitionFailsOnSetMainBootError)
+{
+    WriteInstalled();
+    WritePending("activating", 1);
+    ExpectBootState();
+
+    EXPECT_CALL(*mMockBootController, SetMainBoot(1)).WillOnce(Return(ErrorEnum::eFailed));
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, UpdateOnAnotherPartitionFailsOnRebootRequestError)
+{
+    WriteInstalled();
+    WritePending("activating", 1);
+    ExpectBootState();
+
+    EXPECT_CALL(*mMockBootController, SetMainBoot(1)).WillOnce(Return(ErrorEnum::eNone));
+
+    mStatusReceiver.mFailReboot = true;
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, UpdateSucceededReportsSyncError)
+{
+    WriteInstalled();
+    WritePending("activating", 1);
+    ExpectBootState(1, 1);
+
+    EXPECT_CALL(*mPartitionManager, CopyDevice(cPartition2.string(), cPartition1.string()))
+        .WillOnce(Return(ErrorEnum::eFailed));
+
+    StartRuntimeAndExpectOK();
+
+    std::vector<InstanceStatus> statuses;
+
+    auto err = mStatusReceiver.GetStatuses(statuses, std::chrono::seconds(1));
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    ASSERT_EQ(statuses.size(), 2u);
+    EXPECT_TRUE(statuses[0].mError.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(statuses[0].mError);
+
+    EXPECT_FALSE(std::filesystem::exists(cPendingInstance));
+}
+
+TEST_F(BootRuntimeTest, UpdateSucceededFailsIfPendingDataCantBeRemoved)
+{
+    WriteInstalled();
+    WritePending("activating", 1);
+    ExpectBootState(1, 1);
+
+    EXPECT_CALL(*mPartitionManager, CopyDevice(cPartition2.string(), cPartition1.string()))
+        .WillOnce(Invoke([](const std::string&, const std::string&) {
+            std::filesystem::remove(cPendingInstance);
+
+            return ErrorEnum::eNone;
+        }));
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, UpdateSucceededFailsIfInstalledDataCantBeStored)
+{
+    WriteInstalled();
+    WritePending("activating", 1);
+    ExpectBootState(1, 1);
+
+    EXPECT_CALL(*mPartitionManager, CopyDevice(cPartition2.string(), cPartition1.string()))
+        .WillOnce(Invoke([](const std::string&, const std::string&) {
+            std::filesystem::remove(cInstalledInstance);
+            std::filesystem::create_directory(cInstalledInstance);
+
+            return ErrorEnum::eNone;
+        }));
+
+    InitRuntimeAndExpectOK();
+
+    auto err = mBootRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, StartInstanceOfInstalledReturnsInstalledStatus)
+{
+    StartRuntimeWithInstalled();
+
+    auto instance             = std::make_unique<InstanceInfo>();
+    instance->mManifestDigest = "installedDigest";
+
+    auto status = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StartInstance(*instance, *status);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eActive);
+    EXPECT_STREQ(status->mManifestDigest.CStr(), "installedDigest");
+    EXPECT_STREQ(status->mRuntimeID.CStr(), cRuntimeID);
+    EXPECT_TRUE(status->mPersistent);
+}
+
+TEST_F(BootRuntimeTest, StartInstanceOfPendingReturnsPendingStatus)
+{
+    StartRuntimeWithInstalled();
+
+    ExpectManifestBlob();
+    ExpectManifest();
+    ExpectLayerBlob();
+    ExpectInstallImage();
+    EXPECT_CALL(*mMockBootController, SetMainBoot(1)).WillOnce(Return(ErrorEnum::eNone));
+
+    auto instance = CreateUpdateInstance();
+    auto status   = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StartInstance(*instance, *status);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    // The same request doesn't start the update again.
+    auto repeatedStatus = std::make_unique<InstanceStatus>();
+
+    err = mBootRuntime.StartInstance(*instance, *repeatedStatus);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(repeatedStatus->mState, InstanceStateEnum::eActivating);
+    EXPECT_STREQ(repeatedStatus->mManifestDigest.CStr(), "updateDigest");
+    EXPECT_EQ(*status, *repeatedStatus);
+}
+
+TEST_F(BootRuntimeTest, StartInstanceFailsIfAnotherUpdateIsInProgress)
+{
+    StartRuntimeWithInstalled();
+
+    ExpectManifestBlob();
+    ExpectManifest();
+    ExpectLayerBlob();
+    ExpectInstallImage();
+    EXPECT_CALL(*mMockBootController, SetMainBoot(1)).WillOnce(Return(ErrorEnum::eNone));
+
+    auto instance = CreateUpdateInstance();
+    auto status   = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StartInstance(*instance, *status);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    auto anotherInstance             = CreateUpdateInstance();
+    anotherInstance->mManifestDigest = "anotherDigest";
+
+    err = mBootRuntime.StartInstance(*anotherInstance, *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eWrongState)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, StartInstanceFailsIfPendingDataCantBeStored)
+{
+    StartRuntimeWithInstalled();
+
+    // Pending data can't be written to a directory.
+    std::filesystem::create_directory(cPendingInstance);
+
+    ExpectManifestBlob();
+    ExpectManifest();
+    ExpectLayerBlob();
+    ExpectInstallImage();
+    EXPECT_CALL(*mMockBootController, SetMainBoot(1)).WillOnce(Return(ErrorEnum::eNone));
+
+    auto instance = CreateUpdateInstance();
+    auto status   = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StartInstance(*instance, *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+}
+
+TEST_F(BootRuntimeTest, StartInstanceFailsOnManifestBlobPathError)
+{
+    StartRuntimeWithInstalled();
+
+    EXPECT_CALL(mItemInfoProvider, GetBlobPath(String("updateDigest"), _)).WillOnce(Return(ErrorEnum::eNotFound));
+
+    auto instance = CreateUpdateInstance();
+    auto status   = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StartInstance(*instance, *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+}
+
+TEST_F(BootRuntimeTest, StartInstanceFailsOnLoadManifestError)
+{
+    StartRuntimeWithInstalled();
+
+    ExpectManifestBlob();
+    EXPECT_CALL(mOCISpec, LoadImageManifest).WillOnce(Return(ErrorEnum::eInvalidArgument));
+
+    auto instance = CreateUpdateInstance();
+    auto status   = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StartInstance(*instance, *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eInvalidArgument)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+}
+
+TEST_F(BootRuntimeTest, StartInstanceFailsIfManifestHasNoLayers)
+{
+    StartRuntimeWithInstalled();
+
+    ExpectManifestBlob();
+    ExpectManifest(0);
+
+    auto instance = CreateUpdateInstance();
+    auto status   = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StartInstance(*instance, *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eInvalidArgument)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+}
+
+TEST_F(BootRuntimeTest, StartInstanceFailsIfImagesDirCantBeCleared)
+{
+    StartRuntimeWithInstalled();
+
+    // Regular file instead of the images directory.
+    WriteFile(cBootRuntimeWorkingDir / "images", "");
+
+    ExpectManifestBlob();
+    ExpectManifest();
+
+    auto instance = CreateUpdateInstance();
+    auto status   = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StartInstance(*instance, *status);
+    EXPECT_FALSE(err.IsNone());
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+}
+
+TEST_F(BootRuntimeTest, StartInstanceFailsOnLayerBlobPathError)
+{
+    StartRuntimeWithInstalled();
+
+    ExpectManifestBlob();
+    ExpectManifest();
+    EXPECT_CALL(mItemInfoProvider, GetBlobPath(String("layerDigest"), _)).WillOnce(Return(ErrorEnum::eNotFound));
+
+    auto instance = CreateUpdateInstance();
+    auto status   = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StartInstance(*instance, *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+}
+
+TEST_F(BootRuntimeTest, StartInstanceFailsIfLayerBlobCantBeCopied)
+{
+    StartRuntimeWithInstalled();
+
+    ExpectManifestBlob();
+    ExpectManifest();
+    EXPECT_CALL(mItemInfoProvider, GetBlobPath(String("layerDigest"), _))
+        .WillOnce(DoAll(SetArgReferee<1>(String((cTestDir / "missing.gz").c_str())), Return(ErrorEnum::eNone)));
+
+    auto instance = CreateUpdateInstance();
+    auto status   = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StartInstance(*instance, *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+}
+
+TEST_F(BootRuntimeTest, StartInstanceFailsIfLayerBlobIsNotArchive)
+{
+    StartRuntimeWithInstalled();
+
+    ExpectManifestBlob();
+    ExpectManifest();
+    ExpectLayerBlob(false);
+
+    auto instance = CreateUpdateInstance();
+    auto status   = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StartInstance(*instance, *status);
+    EXPECT_FALSE(err.IsNone());
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+}
+
+TEST_F(BootRuntimeTest, StartInstanceFailsOnInstallImageError)
+{
+    StartRuntimeWithInstalled();
+
+    ExpectManifestBlob();
+    ExpectManifest();
+    ExpectLayerBlob();
+    ExpectInstallImage(ErrorEnum::eFailed);
+
+    auto instance = CreateUpdateInstance();
+    auto status   = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StartInstance(*instance, *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+
+    // Images are removed after the installation attempt.
+    EXPECT_FALSE(std::filesystem::exists(cBootRuntimeWorkingDir / "images"));
+}
+
+TEST_F(BootRuntimeTest, StartInstanceFailsOnSetMainBootError)
+{
+    StartRuntimeWithInstalled();
+
+    ExpectManifestBlob();
+    ExpectManifest();
+    ExpectLayerBlob();
+    ExpectInstallImage();
+    EXPECT_CALL(*mMockBootController, SetMainBoot(1)).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto instance = CreateUpdateInstance();
+    auto status   = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StartInstance(*instance, *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+}
+
+TEST_F(BootRuntimeTest, StartInstanceFailsOnRebootRequestError)
+{
+    StartRuntimeWithInstalled();
+
+    ExpectManifestBlob();
+    ExpectManifest();
+    ExpectLayerBlob();
+    ExpectInstallImage();
+    EXPECT_CALL(*mMockBootController, SetMainBoot(1)).WillOnce(Return(ErrorEnum::eNone));
+
+    mStatusReceiver.mFailReboot = true;
+
+    auto instance = CreateUpdateInstance();
+    auto status   = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StartInstance(*instance, *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+}
+
+TEST_F(BootRuntimeTest, StopInstance)
+{
+    StartRuntimeWithInstalled();
+
+    InstanceIdent ident;
+    ident.mItemID = "boot";
+
+    auto status = std::make_unique<InstanceStatus>();
+
+    auto err = mBootRuntime.StopInstance(ident, *status);
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, InitInstances)
+{
+    auto err = mBootRuntime.InitInstances(Array<InstanceInfo>());
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, Reboot)
+{
+    InitRuntimeAndExpectOK();
+
+    EXPECT_CALL(mSystemdConn, StartUnit("aos-reboot.service", _, _)).WillOnce(Return(ErrorEnum::eNone));
+
+    auto err = mBootRuntime.Reboot();
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, RebootFails)
+{
+    InitRuntimeAndExpectOK();
+
+    EXPECT_CALL(mSystemdConn, StartUnit).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto err = mBootRuntime.Reboot();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(BootRuntimeTest, GetInstanceMonitoringDataIsNotSupported)
+{
+    InstanceIdent ident;
+    ident.mItemID = "boot";
+
+    auto monitoringData = std::make_unique<monitoring::InstanceMonitoringData>();
+
+    auto err = mBootRuntime.GetInstanceMonitoringData(ident, *monitoringData);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotSupported)) << tests::utils::ErrorToStr(err);
 }
 
 } // namespace aos::sm::launcher

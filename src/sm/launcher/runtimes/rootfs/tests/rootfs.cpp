@@ -220,6 +220,15 @@ std::set<std::filesystem::path> GetWorkingDirFiles()
 
 class InstanceStatusReceiverFailingStub : public InstanceStatusReceiverStub {
 public:
+    Error OnInstancesStatusesReceived(const Array<InstanceStatus>& statuses) override
+    {
+        if (mFailStatuses) {
+            return ErrorEnum::eFailed;
+        }
+
+        return InstanceStatusReceiverStub::OnInstancesStatusesReceived(statuses);
+    }
+
     Error RebootRequired(const String& runtimeID) override
     {
         if (mFailReboot) {
@@ -230,6 +239,7 @@ public:
     }
 
     std::atomic_bool mFailReboot {};
+    std::atomic_bool mFailStatuses {};
 };
 
 // In-memory runtime storage with error injection.
@@ -2565,6 +2575,475 @@ TEST_F(RootfsRuntimeTest, StopInstance)
     EXPECT_TRUE(err.IsNone());
 
     Stop();
+}
+
+TEST_F(RootfsRuntimeTest, InitFailsOnInvalidConfig)
+{
+    mConfig.mConfig->set("healthCheckServices", "sm");
+
+    auto err = mRootfsRuntime.Init(mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver,
+        mSystemdConn, mStorage, mFileInfoProvider);
+    EXPECT_FALSE(err.IsNone());
+}
+
+TEST_F(RootfsRuntimeTest, InitFailsIfWorkingDirCantBeCreated)
+{
+    // Working directory is placed inside a regular file.
+    WriteFile(cTestDir / "file");
+    mConfig.mConfig->set("workingDir", (cTestDir / "file" / "workdir").string());
+
+    auto err = mRootfsRuntime.Init(mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver,
+        mSystemdConn, mStorage, mFileInfoProvider);
+    EXPECT_FALSE(err.IsNone());
+}
+
+TEST_F(RootfsRuntimeTest, InitFailsOnGetNodeInfoError)
+{
+    EXPECT_CALL(mCurrentNodeInfoProvider, GetCurrentNodeInfo).WillOnce(Return(ErrorEnum::eNotFound));
+
+    auto err = mRootfsRuntime.Init(mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver,
+        mSystemdConn, mStorage, mFileInfoProvider);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(RootfsRuntimeTest, InitFailsOnNodeWithoutCPUs)
+{
+    EXPECT_CALL(mCurrentNodeInfoProvider, GetCurrentNodeInfo).WillOnce(Invoke([](NodeInfo& nodeInfo) {
+        nodeInfo.mNodeID = "nodeId";
+
+        return ErrorEnum::eNone;
+    }));
+
+    auto err = mRootfsRuntime.Init(mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver,
+        mSystemdConn, mStorage, mFileInfoProvider);
+    EXPECT_TRUE(err.Is(ErrorEnum::eInvalidArgument)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(RootfsRuntimeTest, StartFailsOnUnreadableStateFile)
+{
+    // Directory can't be read as the state file.
+    std::filesystem::create_directory(cStateFile);
+
+    auto err = mRootfsRuntime.Init(mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver,
+        mSystemdConn, mStorage, mFileInfoProvider);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = mRootfsRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_TRUE(std::filesystem::is_directory(cStateFile));
+}
+
+TEST_F(RootfsRuntimeTest, StartFailsIfVersionIsTooLong)
+{
+    mStorage.SetInstances({});
+    WriteFile(cVersionFile, "VERSION=\"" + std::string(256, '1') + "\"");
+
+    auto err = mRootfsRuntime.Init(mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver,
+        mSystemdConn, mStorage, mFileInfoProvider);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = mRootfsRuntime.Start();
+    EXPECT_FALSE(err.IsNone());
+}
+
+TEST_F(RootfsRuntimeTest, StartFailsIfDefaultInstanceCantBeStored)
+{
+    mStorage.SetInstances({});
+    mStorage.mFailWrite = true;
+
+    auto err = mRootfsRuntime.Init(mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver,
+        mSystemdConn, mStorage, mFileInfoProvider);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = mRootfsRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_TRUE(mStorage.GetInstances().empty());
+}
+
+TEST_F(RootfsRuntimeTest, StartSucceedsIfStatusesCantBeSent)
+{
+    mStatusReceiver.mFailStatuses = true;
+
+    InitAndStart();
+
+    EXPECT_TRUE(GetWorkingDirFiles().empty());
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, StopInstanceReportsStatusSendError)
+{
+    InitAndStart();
+
+    GetStatuses();
+
+    mStatusReceiver.mFailStatuses = true;
+
+    auto status = std::make_unique<InstanceStatus>();
+
+    auto err = mRootfsRuntime.StopInstance(*CreateInstance("itemId", "manifestDigest"), *status);
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eInactive);
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, Reboot)
+{
+    InitAndStart();
+
+    EXPECT_CALL(mSystemdConn, StartUnit("aos-reboot.service", _, _)).WillOnce(Return(ErrorEnum::eNone));
+
+    auto err = mRootfsRuntime.Reboot();
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_CALL(mSystemdConn, StartUnit).WillOnce(Return(ErrorEnum::eFailed));
+
+    err = mRootfsRuntime.Reboot();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, StartInstanceFailsOnLoadManifestError)
+{
+    InitAndStart();
+
+    EXPECT_CALL(mItemInfoProvider, GetBlobPath(StrEq("rootfsImageDigest"), _))
+        .WillOnce(Invoke(SetPath(cUpdateRootfsManifestFile)));
+    EXPECT_CALL(mOCISpec, LoadImageManifest).WillOnce(Return(ErrorEnum::eNotFound));
+
+    auto status = std::make_unique<InstanceStatus>();
+
+    auto err = mRootfsRuntime.StartInstance(*CreateInstance("itemId", "rootfsImageDigest"), *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+    EXPECT_EQ(mStorage.GetInstances(), std::vector {CreateCurrent()});
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, StartInstanceFailsOnInvalidLayerDigestHash)
+{
+    InitAndStart();
+
+    ExpectUpdateImage("rootfsImageDigest", "sha256:not-a-hash", "vnd.aos.image.component.full.v1", 1);
+
+    auto status = std::make_unique<InstanceStatus>();
+
+    auto err = mRootfsRuntime.StartInstance(*CreateInstance("itemId", "rootfsImageDigest"), *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eInvalidArgument)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, StartInstanceFailsOnLayerBlobPathError)
+{
+    InitAndStart();
+
+    const auto cLayerDigest = CalculateSHA256(cUpdateRootfsFile);
+
+    ExpectUpdateImage("rootfsImageDigest", cLayerDigest, "vnd.aos.image.component.full.v1", 1);
+    EXPECT_CALL(mItemInfoProvider, GetBlobPath(StrEq(cLayerDigest), _)).WillOnce(Return(ErrorEnum::eNotFound));
+
+    auto status = std::make_unique<InstanceStatus>();
+
+    auto err = mRootfsRuntime.StartInstance(*CreateInstance("itemId", "rootfsImageDigest"), *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, StartInstanceFailsIfImageCantBeCommitted)
+{
+    InitAndStart();
+
+    const auto layerDigest = CalculateSHA256(cUpdateRootfsFile);
+
+    ExpectUpdateImage("rootfsImageDigest", layerDigest, "vnd.aos.image.component.full.v1",
+        std::filesystem::file_size(cUpdateRootfsFile));
+
+    // Not empty directory at the image path is created after update artifacts are cleared: the image can't be renamed.
+    EXPECT_CALL(mItemInfoProvider, GetBlobPath(StrEq(layerDigest), _)).WillOnce(Invoke([](const String&, String& path) {
+        std::filesystem::create_directories(cImageFile / "dir");
+
+        return path.Assign(cUpdateRootfsFile.c_str());
+    }));
+
+    auto status = std::make_unique<InstanceStatus>();
+
+    auto err = mRootfsRuntime.StartInstance(*CreateInstance("itemId", "rootfsImageDigest"), *status);
+    EXPECT_FALSE(err.IsNone());
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+    EXPECT_FALSE(std::filesystem::exists(cWorkingDir / "image.squashfs.tmp"));
+    EXPECT_FALSE(IsRebootRequested());
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, StartInstanceFailsIfStateCantBeWritten)
+{
+    InitAndStart();
+
+    const auto layerDigest = CalculateSHA256(cUpdateRootfsFile);
+
+    ExpectUpdateImage("rootfsImageDigest", layerDigest, "vnd.aos.image.component.full.v1",
+        std::filesystem::file_size(cUpdateRootfsFile));
+
+    // Directory at the temporary state file path is created after update artifacts are cleared.
+    EXPECT_CALL(mItemInfoProvider, GetBlobPath(StrEq(layerDigest), _)).WillOnce(Invoke([](const String&, String& path) {
+        std::filesystem::create_directories(cWorkingDir / "update_state.tmp");
+
+        return path.Assign(cUpdateRootfsFile.c_str());
+    }));
+
+    auto status = std::make_unique<InstanceStatus>();
+
+    auto err = mRootfsRuntime.StartInstance(*CreateInstance("itemId", "rootfsImageDigest"), *status);
+    EXPECT_FALSE(err.IsNone());
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+    EXPECT_FALSE(std::filesystem::exists(cStateFile));
+    EXPECT_FALSE(IsRebootRequested());
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, SeveralPendingInstancesRemoveErrorDoesntFailStart)
+{
+    mStorage.SetInstances(
+        {CreateCurrent(), CreatePending(), CreatePending(InstanceStateEnum::eActivating, {}, "1.0.2")});
+    mStorage.mFailRemove = true;
+    WriteState("prepared");
+
+    InitAndStart();
+
+    auto statuses = GetStatuses();
+
+    ASSERT_EQ(statuses.size(), 1u);
+    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eActive);
+    EXPECT_STREQ(statuses[0].mItemID.CStr(), "itemId");
+
+    EXPECT_EQ(mStorage.GetInstances().size(), 3u);
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, ClearArtifactsErrorDoesntFailStartWithoutUpdate)
+{
+    WriteFile(cImageFile, "image");
+
+    const auto cImagePath = std::filesystem::absolute(cImageFile);
+
+    SetFaults([cImagePath](const std::filesystem::path& path) { return path == cImagePath; });
+
+    InitAndStart();
+
+    auto statuses = GetStatuses();
+
+    ASSERT_EQ(statuses.size(), 1u);
+    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eActive);
+
+    EXPECT_TRUE(std::filesystem::exists(cImageFile));
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, UntrackedTrialIsRejectedEvenIfRejectionCantBeStored)
+{
+    WriteState("trial");
+
+    const auto cStateTmpPath = std::filesystem::canonical(cWorkingDir) / "update_state.tmp";
+
+    SetFaults(nullptr, [cStateTmpPath](const std::filesystem::path& path) { return path == cStateTmpPath; });
+
+    InitAndStart();
+
+    auto statuses = GetStatuses();
+
+    ASSERT_EQ(statuses.size(), 1u);
+    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eActive);
+
+    EXPECT_TRUE(IsRebootRequested());
+    EXPECT_EQ(ReadStateValue("state"), "trial");
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, UntrackedAppliedKeepsStateIfItCantBeRemoved)
+{
+    WriteState("applied");
+
+    const auto cStatePath = std::filesystem::absolute(cStateFile);
+
+    SetFaults([cStatePath](const std::filesystem::path& path) { return path == cStatePath; });
+
+    InitAndStart();
+
+    auto statuses = GetStatuses();
+
+    ASSERT_EQ(statuses.size(), 1u);
+    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eActive);
+    EXPECT_STREQ(statuses[0].mItemID.CStr(), "itemId");
+
+    EXPECT_EQ(ReadStateValue("state"), "applied");
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, AppliedPromotionKeepsStateIfItCantBeRemoved)
+{
+    mStorage.SetInstances({CreateCurrent(), CreatePending()});
+    WriteState("applied");
+    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+
+    const auto cStatePath = std::filesystem::absolute(cStateFile);
+
+    SetFaults([cStatePath](const std::filesystem::path& path) { return path == cStatePath; });
+
+    InitAndStart();
+
+    auto statuses = GetStatuses();
+
+    ASSERT_EQ(statuses.size(), 2u);
+    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eInactive);
+    EXPECT_EQ(statuses[1].mState, InstanceStateEnum::eActive);
+    EXPECT_STREQ(statuses[1].mItemID.CStr(), "updateItemId");
+
+    EXPECT_EQ(ReadStateValue("state"), "applied");
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, AppliedPromotionFailsOnStorageError)
+{
+    mStorage.SetInstances({CreateCurrent(), CreatePending()});
+    WriteState("applied");
+    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+
+    mStorage.mFailRemove = true;
+
+    auto err = mRootfsRuntime.Init(mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver,
+        mSystemdConn, mStorage, mFileInfoProvider);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = mRootfsRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(ReadStateValue("state"), "applied");
+}
+
+TEST_F(RootfsRuntimeTest, AppliedVersionMismatchFailsIfCurrentCantBeRestored)
+{
+    mStorage.SetInstances({CreateCurrent(), CreatePending()});
+    WriteState("applied");
+    WriteFile(cVersionFile, R"(VERSION="1.0.2")");
+
+    mStorage.mFailRemove = true;
+
+    auto err = mRootfsRuntime.Init(mConfig, mCurrentNodeInfoProvider, mItemInfoProvider, mOCISpec, mStatusReceiver,
+        mSystemdConn, mStorage, mFileInfoProvider);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    err = mRootfsRuntime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(ReadStateValue("state"), "applied");
+}
+
+TEST_F(RootfsRuntimeTest, FailedUpdateKeepsStateIfItCantBeRemoved)
+{
+    mStorage.SetInstances({CreateCurrent(), CreatePending()});
+    WriteState("reverted", "health check failed");
+
+    const auto cStatePath = std::filesystem::absolute(cStateFile);
+
+    SetFaults([cStatePath](const std::filesystem::path& path) { return path == cStatePath; });
+
+    InitAndStart();
+
+    auto statuses = GetStatuses();
+
+    ASSERT_EQ(statuses.size(), 2u);
+    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eFailed);
+    EXPECT_STREQ(statuses[0].mError.Message(), "health check failed");
+    EXPECT_EQ(statuses[1].mState, InstanceStateEnum::eActive);
+
+    EXPECT_EQ(mStorage.GetInstance("updateManifestDigest")->mState, InstanceStateEnum::eFailed);
+    EXPECT_EQ(ReadStateValue("state"), "reverted");
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, TrialWithoutVersionFileIsRejected)
+{
+    mStorage.SetInstances({CreateCurrent(), CreatePending()});
+    WriteState("trial");
+    std::filesystem::remove(cVersionFile);
+
+    EXPECT_CALL(mSystemdConn, GetUnitStatus).Times(0);
+
+    InitAndStart();
+
+    auto statuses = GetStatuses();
+
+    ASSERT_EQ(statuses.size(), 1u);
+    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eFailed);
+    EXPECT_STREQ(statuses[0].mError.Message(), "version file not found");
+    EXPECT_TRUE(IsRebootRequested());
+
+    EXPECT_EQ(ReadStateValue("state"), "rejected");
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, TrialVersionMismatchIsReportedIfRejectionCantBeStored)
+{
+    mStorage.SetInstances({CreateCurrent(), CreatePending()});
+    WriteState("trial");
+
+    const auto cStateTmpPath = std::filesystem::canonical(cWorkingDir) / "update_state.tmp";
+
+    SetFaults(nullptr, [cStateTmpPath](const std::filesystem::path& path) { return path == cStateTmpPath; });
+
+    InitAndStart();
+
+    auto statuses = GetStatuses();
+
+    ASSERT_EQ(statuses.size(), 1u);
+    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eFailed);
+    EXPECT_STREQ(statuses[0].mError.Message(), "rootfs version mismatch");
+    EXPECT_TRUE(IsRebootRequested());
+
+    EXPECT_EQ(ReadStateValue("state"), "trial");
+
+    Stop();
+}
+
+TEST_F(RootfsRuntimeTest, HealthCheckVerdictIsAppliedIfStatusesCantBeSent)
+{
+    mStorage.SetInstances({CreateCurrent(), CreatePending()});
+    WriteState("trial");
+    WriteFile(cVersionFile, R"(VERSION="1.0.1")");
+
+    mStatusReceiver.mFailStatuses = true;
+
+    InitAndStart();
+
+    EXPECT_TRUE(IsRebootRequested());
+
+    Stop();
+
+    EXPECT_EQ(ReadStateValue("state"), "confirmed");
 }
 
 } // namespace aos::sm::launcher
