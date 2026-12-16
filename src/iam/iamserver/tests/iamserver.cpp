@@ -10,6 +10,11 @@
 #define OPENSSL_SUPPRESS_DEPRECATED
 #endif
 
+#include <cstring>
+#include <filesystem>
+#include <future>
+#include <mutex>
+
 #include <gmock/gmock.h>
 #include <openssl/engine.h>
 
@@ -38,6 +43,73 @@
 using namespace testing;
 
 namespace aos::iam::iamserver {
+
+namespace {
+
+/***********************************************************************************************************************
+ * Static
+ **********************************************************************************************************************/
+
+constexpr auto cTestDir = "iamserver_test_tmp";
+
+std::string GetMigrationSourceDir()
+{
+    return std::filesystem::canonical(std::filesystem::path(__FILE__).parent_path() / "../../database/migration")
+        .string();
+}
+
+/**
+ * Waits for a log message containing the given text.
+ */
+class LogWaiter {
+public:
+    explicit LogWaiter(const std::string& text)
+    {
+        std::lock_guard lock {sMutex};
+
+        sText    = text;
+        sPromise = std::promise<void>();
+        sFuture  = sPromise.get_future();
+        sWaiting = true;
+
+        Log::SetCallback(&LogWaiter::Callback);
+    }
+
+    ~LogWaiter()
+    {
+        tests::utils::InitLog();
+
+        std::lock_guard lock {sMutex};
+
+        sWaiting = false;
+    }
+
+    bool Wait(std::chrono::seconds timeout) { return sFuture.wait_for(timeout) == std::future_status::ready; }
+
+private:
+    static void Callback(const String& moduleName, LogLevel level, const String& message)
+    {
+        static const char* const sLevelStrings[] = {"DBG", "INF", "WRN", "ERR"};
+
+        std::lock_guard lock {sMutex};
+
+        std::cout << sLevelStrings[static_cast<size_t>(level.GetValue())] << " | " << moduleName.CStr() << " | "
+                  << message.CStr() << std::endl;
+
+        if (sWaiting && std::strstr(message.CStr(), sText.c_str()) != nullptr) {
+            sWaiting = false;
+            sPromise.set_value();
+        }
+    }
+
+    static inline std::mutex         sMutex;
+    static inline std::string        sText;
+    static inline std::promise<void> sPromise;
+    static inline std::future<void>  sFuture;
+    static inline bool               sWaiting = false;
+};
+
+} // namespace
 
 /***********************************************************************************************************************
  * Suite
@@ -158,6 +230,8 @@ void IAMServerTest::SetUp()
         CERTIFICATES_IAM_DIR "/server_int.cer", 0x3333333, mServerInfo);
     ApplyRootCertificates();
 
+    std::filesystem::remove_all(cTestDir);
+
     mServerConfig = GetServerConfig();
     mClientConfig = GetClientConfig();
 
@@ -175,6 +249,8 @@ void IAMServerTest::SetUp()
 
 void IAMServerTest::TearDown()
 {
+    std::filesystem::remove_all(cTestDir);
+
     if (auto engine = ENGINE_by_id("pkcs11"); engine != nullptr) {
         // Clear the PKCS#11 engine cache like slots/sessions
         ENGINE_get_finish_function(engine)(engine);
@@ -522,6 +598,253 @@ TEST_F(IAMServerTest, NodesServiceIsNotImplementedOnSecondaryNode)
         << ", message = " << status.error_message();
 
     ASSERT_TRUE(mServer.Stop().IsNone());
+}
+
+/***********************************************************************************************************************
+ * Provisioning callbacks tests
+ **********************************************************************************************************************/
+
+TEST_F(IAMServerTest, ProvisioningCallbacksWithoutCommandsSucceed)
+{
+    mServerConfig.mStartProvisioningCmdArgs  = {};
+    mServerConfig.mFinishProvisioningCmdArgs = {};
+    mServerConfig.mDeprovisionCmdArgs        = {};
+    mServerConfig.mDiskEncryptionCmdArgs     = {};
+
+    config::DatabaseConfig dbConfig;
+
+    dbConfig.mWorkingDir          = (std::filesystem::path(cTestDir) / "db").string();
+    dbConfig.mMigrationPath       = GetMigrationSourceDir();
+    dbConfig.mMergedMigrationPath = (std::filesystem::path(cTestDir) / "merged-migration").string();
+
+    {
+        auto dbErr = mDatabase.Init(dbConfig, true);
+        ASSERT_TRUE(dbErr.IsNone()) << dbErr.Message();
+    }
+
+    auto err = mServer.Init(mServerConfig, mCertHandler, mIdentProvider, mPermHandler, mCertLoader, mCryptoProvider,
+        mCurrentNodeHandler, mNodeManager, mCertProvider, mProvisionManager, mDatabase, cProvisioningModeOn);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    EXPECT_TRUE(mServer.OnStartProvisioning(cPIN).IsNone());
+    EXPECT_TRUE(mServer.OnEncryptDisk(cPIN).IsNone());
+    EXPECT_TRUE(mServer.OnFinishProvisioning(cPIN).IsNone());
+    EXPECT_TRUE(mServer.OnDeprovision(cPIN).IsNone());
+
+    // finish provisioning saves the in-memory database to the working dir
+    EXPECT_TRUE(std::filesystem::exists(std::filesystem::path(dbConfig.mWorkingDir) / "iamanager.db"));
+}
+
+TEST_F(IAMServerTest, ProvisioningCallbacksRunCommands)
+{
+    const auto markerDir = std::filesystem::absolute(cTestDir);
+
+    std::filesystem::create_directories(markerDir);
+
+    auto touch = [&markerDir](const std::string& name) {
+        return std::vector<std::string> {"/bin/sh", "-c", "touch " + (markerDir / name).string()};
+    };
+
+    mServerConfig.mStartProvisioningCmdArgs  = touch("start");
+    mServerConfig.mFinishProvisioningCmdArgs = touch("finish");
+    mServerConfig.mDeprovisionCmdArgs        = touch("deprovision");
+    mServerConfig.mDiskEncryptionCmdArgs     = touch("encrypt");
+
+    config::DatabaseConfig dbConfig;
+
+    dbConfig.mWorkingDir          = (markerDir / "db").string();
+    dbConfig.mMigrationPath       = GetMigrationSourceDir();
+    dbConfig.mMergedMigrationPath = (markerDir / "merged-migration").string();
+
+    {
+        auto dbErr = mDatabase.Init(dbConfig, true);
+        ASSERT_TRUE(dbErr.IsNone()) << dbErr.Message();
+    }
+
+    auto err = mServer.Init(mServerConfig, mCertHandler, mIdentProvider, mPermHandler, mCertLoader, mCryptoProvider,
+        mCurrentNodeHandler, mNodeManager, mCertProvider, mProvisionManager, mDatabase, cProvisioningModeOn);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    EXPECT_TRUE(mServer.OnStartProvisioning(cPIN).IsNone());
+    EXPECT_TRUE(mServer.OnEncryptDisk(cPIN).IsNone());
+    EXPECT_TRUE(mServer.OnFinishProvisioning(cPIN).IsNone());
+    EXPECT_TRUE(mServer.OnDeprovision(cPIN).IsNone());
+
+    for (const auto& name : {"start", "finish", "deprovision", "encrypt"}) {
+        EXPECT_TRUE(std::filesystem::exists(markerDir / name)) << name;
+    }
+}
+
+TEST_F(IAMServerTest, ProvisioningCallbacksFailOnCommandError)
+{
+    const std::vector<std::string> cFailCmd = {"/bin/sh", "-c", "exit 1"};
+
+    mServerConfig.mStartProvisioningCmdArgs  = cFailCmd;
+    mServerConfig.mFinishProvisioningCmdArgs = cFailCmd;
+    mServerConfig.mDeprovisionCmdArgs        = cFailCmd;
+    mServerConfig.mDiskEncryptionCmdArgs     = cFailCmd;
+
+    config::DatabaseConfig dbConfig;
+
+    dbConfig.mWorkingDir          = (std::filesystem::path(cTestDir) / "db").string();
+    dbConfig.mMigrationPath       = GetMigrationSourceDir();
+    dbConfig.mMergedMigrationPath = (std::filesystem::path(cTestDir) / "merged-migration").string();
+
+    {
+        auto dbErr = mDatabase.Init(dbConfig, true);
+        ASSERT_TRUE(dbErr.IsNone()) << dbErr.Message();
+    }
+
+    auto err = mServer.Init(mServerConfig, mCertHandler, mIdentProvider, mPermHandler, mCertLoader, mCryptoProvider,
+        mCurrentNodeHandler, mNodeManager, mCertProvider, mProvisionManager, mDatabase, cProvisioningModeOn);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    EXPECT_FALSE(mServer.OnStartProvisioning(cPIN).IsNone());
+    EXPECT_FALSE(mServer.OnEncryptDisk(cPIN).IsNone());
+    EXPECT_FALSE(mServer.OnFinishProvisioning(cPIN).IsNone());
+    EXPECT_FALSE(mServer.OnDeprovision(cPIN).IsNone());
+}
+
+TEST_F(IAMServerTest, FinishProvisioningFailsOnDatabaseSave)
+{
+    mServerConfig.mFinishProvisioningCmdArgs = {"/bin/sh", "-c", "exit 0"};
+
+    // database is not initialized
+    auto err = mServer.Init(mServerConfig, mCertHandler, mIdentProvider, mPermHandler, mCertLoader, mCryptoProvider,
+        mCurrentNodeHandler, mNodeManager, mCertProvider, mProvisionManager, mDatabase, cProvisioningModeOn);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    EXPECT_TRUE(mServer.OnFinishProvisioning(cPIN).Is(ErrorEnum::eWrongState));
+}
+
+/***********************************************************************************************************************
+ * Init error tests
+ **********************************************************************************************************************/
+
+TEST_F(IAMServerTest, InitFailsOnGetSystemInfo)
+{
+    EXPECT_CALL(mIdentProvider, GetSystemInfo).WillOnce(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(mNodeManager, SetNodeInfo).Times(0);
+
+    auto err = mServer.Init(mServerConfig, mCertHandler, mIdentProvider, mPermHandler, mCertLoader, mCryptoProvider,
+        mCurrentNodeHandler, mNodeManager, mCertProvider, mProvisionManager, mDatabase, cProvisioningModeOn);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << err.Message();
+}
+
+TEST_F(IAMServerTest, InitFailsOnSetNodeInfo)
+{
+    EXPECT_CALL(mNodeManager, SetNodeInfo).WillOnce(Invoke([](const NodeInfo& info) {
+        EXPECT_EQ(info.mNodeID, "node0");
+        EXPECT_TRUE(info.mIsConnected);
+
+        return ErrorEnum::eFailed;
+    }));
+
+    auto err = mServer.Init(mServerConfig, mCertHandler, mIdentProvider, mPermHandler, mCertLoader, mCryptoProvider,
+        mCurrentNodeHandler, mNodeManager, mCertProvider, mProvisionManager, mDatabase, cProvisioningModeOn);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << err.Message();
+}
+
+TEST_F(IAMServerTest, InitFailsOnSubscribeListener)
+{
+    EXPECT_CALL(mNodeManager, SubscribeListener).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto err = mServer.Init(mServerConfig, mCertHandler, mIdentProvider, mPermHandler, mCertLoader, mCryptoProvider,
+        mCurrentNodeHandler, mNodeManager, mCertProvider, mProvisionManager, mDatabase, cProvisioningModeOn);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << err.Message();
+}
+
+TEST_F(IAMServerTest, StartTwiceAndAddressWithoutHost)
+{
+    mServerConfig.mIAMPublicServerURL    = ":8392";
+    mServerConfig.mIAMProtectedServerURL = ":8393";
+
+    auto err = mServer.Init(mServerConfig, mCertHandler, mIdentProvider, mPermHandler, mCertLoader, mCryptoProvider,
+        mCurrentNodeHandler, mNodeManager, mCertProvider, mProvisionManager, mDatabase, cProvisioningModeOn);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    ASSERT_TRUE(mServer.Start().IsNone());
+    EXPECT_TRUE(mServer.Start().IsNone());
+
+    auto stub = CreateCustomStub<iamanager::IAMVersionService>("localhost:8392", true);
+    ASSERT_NE(stub, nullptr);
+
+    grpc::ClientContext   context;
+    iamanager::APIVersion response;
+
+    auto status = stub->GetAPIVersion(&context, {}, &response);
+
+    EXPECT_TRUE(status.ok()) << status.error_message();
+
+    ASSERT_TRUE(mServer.Stop().IsNone());
+    EXPECT_TRUE(mServer.Stop().IsNone());
+}
+
+/***********************************************************************************************************************
+ * Notification tests
+ **********************************************************************************************************************/
+
+TEST_F(IAMServerTest, SubjectsChangedIsSentToSubscribers)
+{
+    mServerConfig.mIAMPublicServerURL    = "localhost:8394";
+    mServerConfig.mIAMProtectedServerURL = "localhost:8395";
+
+    auto err = mServer.Init(mServerConfig, mCertHandler, mIdentProvider, mPermHandler, mCertLoader, mCryptoProvider,
+        mCurrentNodeHandler, mNodeManager, mCertProvider, mProvisionManager, mDatabase, cProvisioningModeOn);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+    ASSERT_TRUE(mServer.Start().IsNone());
+
+    StaticArray<StaticString<cIDLen>, 2> subjects;
+
+    ASSERT_TRUE(subjects.PushBack("subject1").IsNone());
+    ASSERT_TRUE(subjects.PushBack("subject2").IsNone());
+
+    // The last notification is kept and sent to new subscribers.
+    static_cast<aos::iamclient::SubjectsListenerItf&>(mServer).SubjectsChanged(subjects);
+
+    auto stub = CreateCustomStub<iamproto::IAMPublicIdentityService>(mServerConfig.mIAMPublicServerURL, true);
+    ASSERT_NE(stub, nullptr);
+
+    grpc::ClientContext context;
+    iamproto::Subjects  response;
+
+    auto reader = stub->SubscribeSubjectsChanged(&context, {});
+
+    ASSERT_TRUE(reader->Read(&response));
+    ASSERT_EQ(response.subjects_size(), 2);
+    EXPECT_EQ(response.subjects(0), "subject1");
+    EXPECT_EQ(response.subjects(1), "subject2");
+
+    ASSERT_TRUE(mServer.Stop().IsNone());
+
+    EXPECT_FALSE(reader->Read(&response));
+}
+
+TEST_F(IAMServerTest, CertChangeRestartsServer)
+{
+    mServerConfig.mIAMPublicServerURL    = "localhost:8396";
+    mServerConfig.mIAMProtectedServerURL = "localhost:8397";
+
+    auto err = mServer.Init(mServerConfig, mCertHandler, mIdentProvider, mPermHandler, mCertLoader, mCryptoProvider,
+        mCurrentNodeHandler, mNodeManager, mCertProvider, mProvisionManager, mDatabase, cProvisioningModeOff);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+    ASSERT_TRUE(mServer.Start().IsNone());
+
+    {
+        // The server is restarted asynchronously after root certificates are changed: wait for the protected server
+        // to be recreated. The restart is completed before the server is destroyed.
+        LogWaiter waiter("Create protected server");
+
+        StaticString<crypto::cCertPEMLen>                   rootCert;
+        StaticArray<StaticString<crypto::cCertPEMLen>, 1>   pemCerts;
+        StaticArray<CertInfo, certhandler::cCertsPerModule> certInfos;
+
+        ASSERT_TRUE(fs::ReadFileToString(CERTIFICATES_IAM_DIR "/client_int.cer", rootCert).IsNone());
+        ASSERT_TRUE(pemCerts.PushBack(rootCert).IsNone());
+        ASSERT_TRUE(mCertHandler.UpdateRootCerts(pemCerts, certInfos).IsNone());
+
+        ASSERT_TRUE(waiter.Wait(std::chrono::seconds(10)));
+    }
 }
 
 } // namespace aos::iam::iamserver

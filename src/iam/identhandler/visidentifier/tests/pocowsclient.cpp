@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <future>
 #include <string>
 
 #include <gmock/gmock.h>
@@ -18,6 +19,7 @@
 #include <iam/identhandler/visidentifier/visidentifier.hpp>
 #include <iam/identhandler/visidentifier/wsexception.hpp>
 
+#include "mocks/uuidprovidermock.hpp"
 #include "visserver.hpp"
 
 using namespace testing;
@@ -217,6 +219,205 @@ TEST_F(PocoWSClientTests, VisidentifierGetSubjects)
     ASSERT_EQ(receivedSubjects, expectedSubjects);
 
     visIdentifier.Stop();
+}
+
+TEST_F(PocoWSClientTests, ConnectFailsIfServerIsNotAvailable)
+{
+    const config::VISIdentifierModuleParams config {"wss://localhost:8405", cClientCertPath, 5 * Time::cSeconds};
+
+    PocoWSClient client(config, *mCryptoProvider, WSClientItf::MessageHandlerFunc());
+
+    try {
+        client.Connect();
+
+        FAIL() << "WSException expected";
+    } catch (const WSException& e) {
+        EXPECT_EQ(e.GetError(), ErrorEnum::eFailed);
+    }
+}
+
+TEST_F(PocoWSClientTests, GenerateRequestIDFailsIfUUIDProviderFails)
+{
+    StrictMock<UUIDProviderMock> uuidProvider;
+
+    EXPECT_CALL(uuidProvider, CreateUUIDv4).WillOnce(Return(RetWithError<uuid::UUID>({}, ErrorEnum::eFailed)));
+
+    PocoWSClient client(cConfig, uuidProvider, WSClientItf::MessageHandlerFunc());
+
+    try {
+        client.GenerateRequestID();
+
+        FAIL() << "WSException expected";
+    } catch (const WSException& e) {
+        EXPECT_EQ(e.GetError(), ErrorEnum::eFailed);
+    }
+}
+
+TEST_F(PocoWSClientTests, AsyncSendMessageIgnoresEmptyMessage)
+{
+    // Not connected: an empty message is skipped before the connection check.
+    ASSERT_NO_THROW(mWsClientPtr->AsyncSendMessage({}));
+}
+
+TEST_F(PocoWSClientTests, SendRequestTimeout)
+{
+    const config::VISIdentifierModuleParams config {cWebSocketURI, cClientCertPath, 100 * Time::cMilliseconds};
+
+    PocoWSClient client(config, *mCryptoProvider, WSClientItf::MessageHandlerFunc());
+
+    ASSERT_NO_THROW(client.Connect());
+
+    // The server answers a message that is not a VIS message with an error that has no request id.
+    const WSClientItf::ByteArray message = {'{', '}'};
+
+    try {
+        client.SendRequest("test-request-id", message);
+
+        FAIL() << "WSException expected";
+    } catch (const WSException& e) {
+        EXPECT_EQ(e.GetError(), ErrorEnum::eTimeout);
+    }
+}
+
+TEST_F(PocoWSClientTests, SendRequestUsesDefaultTimeoutIfNotConfigured)
+{
+    const config::VISIdentifierModuleParams config {cWebSocketURI, cClientCertPath, Duration {}};
+
+    PocoWSClient client(config, *mCryptoProvider, WSClientItf::MessageHandlerFunc());
+
+    VISParams::Instance().Set("Test.Path", "test-value");
+
+    ASSERT_NO_THROW(client.Connect());
+
+    const auto requestId = client.GenerateRequestID();
+    const auto request   = VISMessage(VISActionEnum::eGet, requestId, "Test.Path").ToByteArray();
+
+    WSClientItf::ByteArray response;
+
+    ASSERT_NO_THROW(response = client.SendRequest(requestId, request));
+
+    const VISMessage responseMessage(std::string {response.cbegin(), response.cend()});
+
+    EXPECT_TRUE(responseMessage.Is(VISActionEnum::eGet));
+    EXPECT_EQ(responseMessage.GetValue<std::string>(VISMessage::cRequestIdTagName), requestId);
+    EXPECT_EQ(responseMessage.GetValue<std::string>(VISMessage::cValueTagName), "test-value");
+}
+
+TEST_F(PocoWSClientTests, SubscriptionNotificationIsPassedToHandler)
+{
+    std::promise<std::string> received;
+
+    PocoWSClient client(
+        cConfig, *mCryptoProvider, [&received](const std::string& message) { received.set_value(message); });
+
+    ASSERT_NO_THROW(client.Connect());
+
+    const auto request = VISMessage(VISActionEnum::eGet, "test-request-id", cVISTestSubscriptionPath).ToByteArray();
+
+    ASSERT_NO_THROW(client.AsyncSendMessage(request));
+
+    auto future = received.get_future();
+
+    ASSERT_EQ(future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    const VISMessage notification(future.get());
+
+    EXPECT_TRUE(notification.Is(VISActionEnum::eSubscriptionNotification));
+    EXPECT_EQ(notification.GetValue<std::string>(VISMessage::cSubscriptionIdTagName), "test-subscription-id");
+}
+
+TEST_F(PocoWSClientTests, ResponseWithEmptyRequestIdIsIgnored)
+{
+    std::atomic<int> handlerCalls {0};
+
+    PocoWSClient client(cConfig, *mCryptoProvider, [&handlerCalls](const std::string&) { handlerCalls++; });
+
+    VISParams::Instance().Set("Test.Path", "test-value");
+
+    ASSERT_NO_THROW(client.Connect());
+
+    // The server echoes unsubscribe all requests: the echo carries an empty request id and must be dropped.
+    const std::string echoRequest = R"({"action":"unsubscribeAll","requestId":""})";
+
+    ASSERT_NO_THROW(client.AsyncSendMessage({echoRequest.cbegin(), echoRequest.cend()}));
+
+    // Responses are delivered in order: once the next response arrives the echo has already been processed.
+    const auto requestId = client.GenerateRequestID();
+    const auto request   = VISMessage(VISActionEnum::eGet, requestId, "Test.Path").ToByteArray();
+
+    ASSERT_NO_THROW(client.SendRequest(requestId, request));
+
+    EXPECT_EQ(handlerCalls.load(), 0);
+}
+
+TEST_F(PocoWSClientTests, UnknownExceptionInHandlerStopsReceiving)
+{
+    PocoWSClient client(cConfig, *mCryptoProvider, [](const std::string&) { throw 42; });
+
+    ASSERT_NO_THROW(client.Connect());
+
+    const auto request = VISMessage(VISActionEnum::eGet, "test-request-id", cVISTestSubscriptionPath).ToByteArray();
+
+    ASSERT_NO_THROW(client.AsyncSendMessage(request));
+
+    EXPECT_EQ(client.WaitForEvent().mCode, WSClientEvent::EventEnum::FAILED);
+}
+
+TEST_F(PocoWSClientTests, ServerClosesConnection)
+{
+    ASSERT_NO_THROW(mWsClientPtr->Connect());
+
+    const auto request = VISMessage(VISActionEnum::eGet, "test-request-id", cVISTestClosePath).ToByteArray();
+
+    ASSERT_NO_THROW(mWsClientPtr->AsyncSendMessage(request));
+
+    const auto event = mWsClientPtr->WaitForEvent();
+
+    EXPECT_EQ(event.mCode, WSClientEvent::EventEnum::FAILED);
+
+    // Once the server has dropped the connection, sending fails with the failed event set.
+    bool failed = false;
+
+    for (size_t i = 0; i < 100 && !failed; ++i) {
+        try {
+            mWsClientPtr->AsyncSendMessage(request);
+        } catch (const WSException& e) {
+            EXPECT_EQ(e.GetError(), ErrorEnum::eFailed);
+
+            failed = true;
+        }
+    }
+
+    EXPECT_TRUE(failed);
+
+    // Closing and disconnecting a broken connection must not throw.
+    EXPECT_NO_THROW(mWsClientPtr->Disconnect());
+    EXPECT_NO_THROW(mWsClientPtr->Close());
+}
+
+TEST_F(PocoWSClientTests, CloseOnBrokenConnectionDoesNotThrow)
+{
+    ASSERT_NO_THROW(mWsClientPtr->Connect());
+
+    const auto request = VISMessage(VISActionEnum::eGet, "test-request-id", cVISTestClosePath).ToByteArray();
+
+    ASSERT_NO_THROW(mWsClientPtr->AsyncSendMessage(request));
+
+    EXPECT_EQ(mWsClientPtr->WaitForEvent().mCode, WSClientEvent::EventEnum::FAILED);
+
+    bool failed = false;
+
+    for (size_t i = 0; i < 100 && !failed; ++i) {
+        try {
+            mWsClientPtr->AsyncSendMessage(request);
+        } catch (const WSException&) {
+            failed = true;
+        }
+    }
+
+    ASSERT_TRUE(failed);
+
+    EXPECT_NO_THROW(mWsClientPtr->Close());
 }
 
 } // namespace aos::iam::visidentifier

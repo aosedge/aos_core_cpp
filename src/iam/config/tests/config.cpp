@@ -133,10 +133,33 @@ public:
         })";
     }
 
-    ~ConfigTest() { std::remove(mFileName.c_str()); }
+    ~ConfigTest()
+    {
+        std::remove(mFileName.c_str());
+        std::remove(mPinFileName.c_str());
+    }
 
 protected:
-    std::string mFileName = "config_test.json";
+    void WriteConfig(const std::string& content)
+    {
+        std::ofstream file(mFileName, std::ios::trunc);
+        file << content;
+    }
+
+    // Writes a config containing the mandatory sections plus the given extra top level JSON members.
+    void WriteMinimalConfig(const std::string& extra = "")
+    {
+        WriteConfig(R"({
+            "WorkingDir": "/var/aos/iamanager",
+            "Migration": {
+                "MigrationPath": "/usr/share/aos/iam/migration",
+                "MergedMigrationPath": "/var/aos/workdirs/iam/migration"
+            })"
+            + (extra.empty() ? std::string() : "," + extra) + "}");
+    }
+
+    std::string mFileName    = "config_test.json";
+    std::string mPinFileName = "config_test_pin";
 };
 
 /***********************************************************************************************************************
@@ -358,6 +381,132 @@ TEST_F(ConfigTest, ParseFileHWInfoProviderParamsDefault)
     ASSERT_EQ(err, ErrorEnum::eNone);
 
     EXPECT_EQ(hwInfoProviderConfig->mHWIDPath, "/etc/machine-id");
+}
+
+TEST_F(ConfigTest, ParseConfigFileNotFound)
+{
+    auto [config, err] = ParseConfig("config_test_not_existing.json");
+
+    EXPECT_EQ(err, ErrorEnum::eNotFound);
+}
+
+TEST_F(ConfigTest, ParseConfigInvalidJSONFails)
+{
+    WriteConfig("{ this is not a json");
+
+    auto [config, err] = ParseConfig(mFileName);
+
+    EXPECT_EQ(err, ErrorEnum::eInvalidArgument);
+}
+
+TEST_F(ConfigTest, ParseConfigInvalidCertModuleValueFails)
+{
+    WriteMinimalConfig(R"("NodeInfo": {}, "CertModules": [{"ID": "id1", "MaxItems": "not-a-number"}])");
+
+    auto [config, err] = ParseConfig(mFileName);
+
+    EXPECT_EQ(err, ErrorEnum::eInvalidArgument);
+}
+
+TEST_F(ConfigTest, ParseConfigInvalidPartitionFails)
+{
+    WriteMinimalConfig(R"("NodeInfo": {"Partitions": [{"Name": "name1", "Path": "path1", "Types": "not-an-array"}]})");
+
+    auto [config, err] = ParseConfig(mFileName);
+
+    EXPECT_EQ(err, ErrorEnum::eInvalidArgument);
+}
+
+TEST_F(ConfigTest, ParseConfigInvalidNodeReconnectIntervalFails)
+{
+    WriteMinimalConfig(R"("NodeInfo": {}, "NodeReconnectInterval": "invalid")");
+
+    auto [config, err] = ParseConfig(mFileName);
+
+    EXPECT_EQ(err, ErrorEnum::eInvalidArgument);
+}
+
+TEST_F(ConfigTest, ParseConfigNodeReconnectInterval)
+{
+    WriteMinimalConfig(R"("NodeInfo": {}, "NodeReconnectInterval": "5s")");
+
+    auto [config, err] = ParseConfig(mFileName);
+
+    ASSERT_EQ(err, ErrorEnum::eNone);
+    EXPECT_EQ(config.mIAMClient.mNodeReconnectInterval, 5 * Time::cSeconds);
+}
+
+TEST_F(ConfigTest, ParseConfigReadsUserPINFromModuleParams)
+{
+    {
+        std::ofstream pinFile(mPinFileName, std::ios::trunc);
+        pinFile << "1234";
+    }
+
+    WriteMinimalConfig(R"("NodeInfo": {}, "CertModules": [
+        {"ID": "id1", "Params": {"UserPinPath": "config_test_pin"}},
+        {"ID": "id2", "Params": {"UserPinPath": "config_test_no_such_pin"}}
+    ])");
+
+    auto [config, err] = ParseConfig(mFileName);
+
+    ASSERT_EQ(err, ErrorEnum::eNone);
+    ASSERT_EQ(config.mDatabase.mPathToPin.size(), 1);
+    EXPECT_EQ(config.mDatabase.mPathToPin.at("config_test_pin"), "1234");
+}
+
+TEST_F(ConfigTest, ParsePKCS11ModuleParamsInvalidParamsFails)
+{
+    auto [pkcs11Params, error] = ParsePKCS11ModuleParams(Poco::Dynamic::Var(std::string("not-an-object")));
+
+    EXPECT_EQ(error, ErrorEnum::eInvalidArgument);
+}
+
+TEST_F(ConfigTest, ParseVISIdentifierModuleParamsInvalidParamsFails)
+{
+    auto [visParams, error] = ParseVISIdentifierModuleParams(Poco::Dynamic::Var(std::string("not-an-object")));
+
+    EXPECT_EQ(error, ErrorEnum::eInvalidArgument);
+}
+
+TEST_F(ConfigTest, ParseVISIdentifierModuleParamsInvalidTimeoutFails)
+{
+    Poco::JSON::Object::Ptr params = new Poco::JSON::Object();
+    params->set("visServer", "localhost:8089");
+    params->set("webSocketTimeout", "invalid");
+
+    auto [visParams, error] = ParseVISIdentifierModuleParams(params);
+
+    EXPECT_EQ(error, ErrorEnum::eInvalidArgument);
+}
+
+TEST_F(ConfigTest, ParseVISIdentifierModuleParamsDefaultTimeout)
+{
+    Poco::JSON::Object::Ptr params = new Poco::JSON::Object();
+    params->set("visServer", "localhost:8089");
+
+    auto [visParams, error] = ParseVISIdentifierModuleParams(params);
+
+    ASSERT_EQ(error, ErrorEnum::eNone);
+    EXPECT_EQ(visParams.mWebSocketTimeout, 120 * Time::cSeconds);
+}
+
+TEST_F(ConfigTest, ParseFileIdentifierModuleParamsInvalidParamsFails)
+{
+    auto config = std::make_unique<iam::identhandler::FileIdentifierConfig>();
+
+    auto err = ParseFileIdentifierModuleParams(Poco::Dynamic::Var(std::string("not-an-object")), *config);
+
+    EXPECT_FALSE(err.IsNone());
+}
+
+TEST_F(ConfigTest, ParseFileHWInfoProviderParamsInvalidParamsFails)
+{
+    auto config = std::make_unique<iam::currentnode::FileHWInfoProviderConfig>();
+
+    auto err = ParseFileHWInfoProviderParams(Poco::Dynamic::Var(std::string("not-an-object")), *config);
+
+    EXPECT_FALSE(err.IsNone());
 }
 
 } // namespace aos::iam::config

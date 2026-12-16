@@ -21,6 +21,16 @@
 
 namespace aos::iam::visidentifier {
 
+/**
+ * Get request path: server answers with a subscription notification instead of a get response.
+ */
+constexpr auto cVISTestSubscriptionPath = "Test.Subscription";
+
+/**
+ * Get request path: server sends close frame and drops the connection.
+ */
+constexpr auto cVISTestClosePath = "Test.Close";
+
 class VISParams {
 public:
     void                     Set(const std::string& key, const std::string& value);
