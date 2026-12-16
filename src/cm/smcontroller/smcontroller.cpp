@@ -29,7 +29,7 @@ namespace aos::cm::smcontroller {
 Error SMController::Init(const Config& config, cloudconnection::CloudConnectionItf& cloudConnection,
     iamclient::CertProviderItf& certProvider, crypto::CertLoaderItf& certLoader,
     crypto::x509::ProviderItf& cryptoProvider, common::imagemanager::BlobInfoProviderItf& blobInfoProvider,
-    alerts::ReceiverItf& alertsReceiver, SenderItf& logSender, launcher::SenderItf& envVarsStatusSender,
+    alerts::ReceiverItf& alertsReceiver, smcontroller::SenderItf& logSender, launcher::SenderItf& envVarsStatusSender,
     monitoring::ReceiverItf& monitoringReceiver, launcher::InstanceStatusReceiverItf& instanceStatusReceiver,
     nodeinfoprovider::SMInfoReceiverItf& smInfoReceiver, aos::networkmanager::NetworkProviderItf& networkProvider,
     cm::networkmanager::UpdateSubscriptionListenerItf& updateSubscriptionListener, bool insecureConn)
@@ -196,6 +196,30 @@ Error SMController::RunInstances(
     }
 
     return ErrorEnum::eNone;
+}
+
+/***********************************************************************************************************************
+ * statushandler::SenderItf implementation
+ **********************************************************************************************************************/
+
+Error SMController::SendInstanceStatus(const String& nodeID, const InstanceStatus& status)
+{
+    SMHandler* handler = FindNode(nodeID);
+    if (!handler) {
+        return AOS_ERROR_WRAP(Error(ErrorEnum::eNotFound, "node not found"));
+    }
+
+    return handler->SendInstanceStatus(status);
+}
+
+Error SMController::SendOtherNodesInstancesStatuses(const String& nodeID, const Array<InstanceStatus>& statuses)
+{
+    SMHandler* handler = FindNode(nodeID);
+    if (!handler) {
+        return AOS_ERROR_WRAP(Error(ErrorEnum::eNotFound, "node not found"));
+    }
+
+    return handler->SendOtherNodesInstancesStatuses(statuses);
 }
 
 /***********************************************************************************************************************

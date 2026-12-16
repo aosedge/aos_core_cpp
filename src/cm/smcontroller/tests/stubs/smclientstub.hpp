@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -292,7 +293,7 @@ public:
         return ErrorEnum::eNone;
     }
 
-    Error SendUpdateInstancesStatus(const InstanceIdent& instanceIdent, InstanceState state)
+    Error SendInstanceStatus(const InstanceIdent& instanceIdent, InstanceState state, const std::string& nodeID = "")
     {
         std::lock_guard lock {mMutex};
 
@@ -301,16 +302,16 @@ public:
         }
 
         servicemanager::v5::SMOutgoingMessages outMsg;
-        auto*                                  updateStatus   = outMsg.mutable_update_instances_status();
-        auto*                                  instanceStatus = updateStatus->add_instances();
+        auto*                                  instanceStatus = outMsg.mutable_instance_status();
 
         instanceStatus->mutable_instance()->set_item_id(instanceIdent.mItemID.CStr());
         instanceStatus->mutable_instance()->set_subject_id(instanceIdent.mSubjectID.CStr());
         instanceStatus->mutable_instance()->set_instance(instanceIdent.mInstance);
         instanceStatus->set_state(state.ToString().CStr());
+        instanceStatus->set_node_id(nodeID);
 
         if (!mStream->Write(outMsg)) {
-            return AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "failed to write update instances status"));
+            return AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "failed to write instance status"));
         }
 
         return ErrorEnum::eNone;
@@ -355,6 +356,36 @@ public:
         if (!received) {
             return AOS_ERROR_WRAP(Error(ErrorEnum::eTimeout, "wait cloud connection timeout"));
         }
+
+        return ErrorEnum::eNone;
+    }
+
+    Error WaitInstanceStatuses(size_t count, std::vector<servicemanager::v5::InstanceStatus>& statuses)
+    {
+        std::unique_lock lock {mMutex};
+
+        if (!mInstanceStatusesCV.wait_for(
+                lock, std::chrono::seconds(1), [this, count]() { return mReceivedStatuses.size() >= count; })) {
+            return AOS_ERROR_WRAP(Error(ErrorEnum::eTimeout, "wait instance statuses timeout"));
+        }
+
+        statuses = std::move(mReceivedStatuses);
+        mReceivedStatuses.clear();
+
+        return ErrorEnum::eNone;
+    }
+
+    Error WaitOtherNodeInstancesStatuses(servicemanager::v5::OtherNodeInstancesStatuses& statuses)
+    {
+        std::unique_lock lock {mMutex};
+
+        if (!mInstanceStatusesCV.wait_for(
+                lock, std::chrono::seconds(1), [this]() { return mReceivedOtherStatuses.has_value(); })) {
+            return AOS_ERROR_WRAP(Error(ErrorEnum::eTimeout, "wait other node instances statuses timeout"));
+        }
+
+        statuses = std::move(*mReceivedOtherStatuses);
+        mReceivedOtherStatuses.reset();
 
         return ErrorEnum::eNone;
     }
@@ -646,6 +677,16 @@ private:
                 if (msg.has_connection_status()) {
                     ProcessConnectionStatus(msg.connection_status());
                 }
+
+                if (msg.has_instance_status()) {
+                    mReceivedStatuses.push_back(msg.instance_status());
+                    mInstanceStatusesCV.notify_all();
+                }
+
+                if (msg.has_other_node_instances_statuses()) {
+                    mReceivedOtherStatuses = msg.other_node_instances_statuses();
+                    mInstanceStatusesCV.notify_all();
+                }
             }
         }
     }
@@ -663,11 +704,14 @@ private:
         grpc::ClientReaderWriter<servicemanager::v5::SMOutgoingMessages, servicemanager::v5::SMIncomingMessages>>
         mStream;
 
-    Optional<servicemanager::v5::ConnectionEnum>           mCloudStatus;
-    std::condition_variable                                mCloudConnectionCV;
-    std::condition_variable                                mNetworkUpdateCV;
-    std::vector<servicemanager::v5::PendingFirewallUpdate> mReceivedUpdates;
-    std::vector<servicemanager::v5::UnitNetworksUpdate>    mReceivedUnitNetworksUpdates;
+    Optional<servicemanager::v5::ConnectionEnum>                  mCloudStatus;
+    std::condition_variable                                       mCloudConnectionCV;
+    std::condition_variable                                       mNetworkUpdateCV;
+    std::vector<servicemanager::v5::PendingFirewallUpdate>        mReceivedUpdates;
+    std::vector<servicemanager::v5::UnitNetworksUpdate>           mReceivedUnitNetworksUpdates;
+    std::condition_variable                                       mInstanceStatusesCV;
+    std::vector<servicemanager::v5::InstanceStatus>               mReceivedStatuses;
+    std::optional<servicemanager::v5::OtherNodeInstancesStatuses> mReceivedOtherStatuses;
 };
 
 } // namespace aos::cm::smcontroller

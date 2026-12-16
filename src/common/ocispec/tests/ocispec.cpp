@@ -234,7 +234,20 @@ constexpr auto cItemConfig        = R"(
             "SomeRole": "rw",
             "AnotherRole": "r"
         }
-    }
+    },
+    "runtimesDeps": [
+        {
+            "identifier": "service:runtime1",
+            "versions": ">=1.0.0,<2.0.0",
+            "allowPrerelease": true,
+            "condition": "completed"
+        },
+        {
+            "identifier": "component:runtime2",
+            "versions": "==2.0.0-beta1",
+            "condition": "started"
+        }
+    ]
 }
 )";
 
@@ -552,6 +565,25 @@ TEST_F(OCISpecTest, LoadAndSaveItemConfig)
     checkKeyAndValue(itSystemCorePems->mPermissions, "Services.Restart", "w");
     checkKeyAndValue(itSystemCorePems->mPermissions, "SomeRole", "rw");
     checkKeyAndValue(itSystemCorePems->mPermissions, "AnotherRole", "r");
+
+    // Check runtimesDeps
+    {
+        ASSERT_EQ(lhsItemConfig->mRuntimesDeps.Size(), 2);
+
+        auto& dep1 = lhsItemConfig->mRuntimesDeps[0];
+        EXPECT_EQ(dep1.mType, UpdateItemTypeEnum::eService);
+        EXPECT_STREQ(dep1.mItemID.CStr(), "runtime1");
+        EXPECT_STREQ(dep1.mVersions.CStr(), ">=1.0.0,<2.0.0");
+        EXPECT_TRUE(dep1.mAllowPrerelease);
+        EXPECT_STREQ(dep1.mCondition.ToString().CStr(), "completed");
+
+        auto& dep2 = lhsItemConfig->mRuntimesDeps[1];
+        EXPECT_EQ(dep2.mType, UpdateItemTypeEnum::eComponent);
+        EXPECT_STREQ(dep2.mItemID.CStr(), "runtime2");
+        EXPECT_STREQ(dep2.mVersions.CStr(), "==2.0.0-beta1");
+        EXPECT_FALSE(dep2.mAllowPrerelease);
+        EXPECT_STREQ(dep2.mCondition.ToString().CStr(), "started");
+    }
 }
 
 TEST_F(OCISpecTest, LoadItemConfigWithLongPermissionKeys)
@@ -632,6 +664,27 @@ TEST_F(OCISpecTest, LoadItemConfigPermissionsExceedLimitsFails)
 
         EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << tests::utils::ErrorToStr(err);
         EXPECT_EQ(std::string(err.Message()), testCases[i].mErrMessage.substr(0, AOS_CONFIG_TOOLS_ERROR_MESSAGE_LEN));
+    }
+}
+
+TEST_F(OCISpecTest, LoadItemConfigInvalidDependencyIdentifierFails)
+{
+    const std::vector<std::string> identifiers = {"runtime1", "service:", "unknown:runtime1"};
+
+    for (const auto& identifier : identifiers) {
+        LOG_DBG() << "Running test case" << Log::Field("identifier", identifier.c_str());
+
+        const auto cPath = fs::JoinPath(cTestBaseDir, "item-config-invalid-dependency.json");
+
+        fs::WriteStringToFile(cPath,
+            (R"({"runtimesDeps": [{"identifier": ")" + identifier + R"(", "condition": "started"}]})").c_str(),
+            S_IRUSR | S_IWUSR);
+
+        auto itemConfig = std::make_unique<aos::oci::ItemConfig>();
+
+        auto err = mOCISpec.LoadItemConfig(cPath, *itemConfig);
+
+        EXPECT_FALSE(err.IsNone()) << identifier;
     }
 }
 

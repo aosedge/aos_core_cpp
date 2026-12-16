@@ -188,7 +188,7 @@ Error ConvertFromProto(
  * Converts grpc instance status to Aos instance status.
  *
  * @param src grpc instance status.
- * @param nodeID node ID to set in the result.
+ * @param nodeID node ID to set in the result if the grpc instance status has no node ID.
  * @param dst Aos instance status.
  * @return Error.
  */

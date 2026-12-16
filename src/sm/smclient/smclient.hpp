@@ -23,6 +23,7 @@
 #include <core/common/monitoring/itf/monitoring.hpp>
 #include <core/common/networkmanager/itf/networkprovider.hpp>
 #include <core/common/nodeconfig/itf/jsonprovider.hpp>
+#include <core/common/statushandler/itf/provider.hpp>
 #include <core/common/tools/error.hpp>
 #include <core/common/types/instance.hpp>
 #include <core/sm/launcher/itf/launcher.hpp>
@@ -32,6 +33,7 @@
 #include <core/sm/resourcemanager/itf/resourceinfoprovider.hpp>
 #include <core/sm/smclient/itf/connection.hpp>
 #include <core/sm/smclient/itf/smclient.hpp>
+#include <core/sm/statushandler/itf/handler.hpp>
 
 #include <common/iamclient/itf/tlscredentials.hpp>
 
@@ -59,7 +61,9 @@ public:
      * @param launcher launcher.
      * @param logProvider log provider.
      * @param monitoring monitoring.
-     * @param instanceStatusProvider instance status provider.
+     * @param instanceStatusProvider launcher instance status provider, waits for the launch to be finished.
+     * @param statusProvider instance status provider.
+     * @param statusHandler instance status handler.
      * @param jsonProvider JSON provider.
      * @param networkUpdateHandler handler for pending firewall update notifications.
      * @param secureConnection secure connection flag.
@@ -71,7 +75,8 @@ public:
         resourcemanager::ResourceInfoProviderItf& resourceInfoProvider,
         nodeconfig::NodeConfigHandlerItf& nodeConfigHandler, launcher::LauncherItf& launcher,
         logging::LogProviderItf& logProvider, aos::monitoring::MonitoringItf& monitoring,
-        aos::instancestatusprovider::ProviderItf&     instanceStatusProvider,
+        aos::instancestatusprovider::ProviderItf& instanceStatusProvider,
+        aos::statushandler::ProviderItf& statusProvider, statushandler::HandlerItf& statusHandler,
         aos::nodeconfig::JSONProviderItf&             jsonProvider,
         aos::networkmanager::PendingUpdateHandlerItf& networkUpdateHandler, bool secureConnection = true);
 
@@ -128,7 +133,15 @@ public:
      */
     Error SendLog(const PushLog& log) override;
 
-    // aos::sm::launcher::SenderItf interface
+    // aos::sm::statushandler::SenderItf interface
+
+    /**
+     * Sends instance status.
+     *
+     * @param status instance status.
+     * @return Error.
+     */
+    Error SendInstanceStatus(const aos::InstanceStatus& status) override;
 
     /**
      * Sends node instances statuses.
@@ -137,14 +150,6 @@ public:
      * @return Error.
      */
     Error SendNodeInstancesStatuses(const Array<aos::InstanceStatus>& statuses) override;
-
-    /**
-     * Sends update instances statuses.
-     *
-     * @param statuses instances statuses.
-     * @return Error.
-     */
-    Error SendUpdateInstancesStatuses(const Array<aos::InstanceStatus>& statuses) override;
 
     // aos::common::imagemanager::BlobInfoProviderItf interface
 
@@ -286,6 +291,8 @@ private:
     Error ProcessInstanceCrashLogRequest(const smproto::InstanceCrashLogRequest& request);
     Error ProcessGetAverageMonitoring();
     Error ProcessConnectionStatus(const smproto::ConnectionStatus& status);
+    Error ProcessOtherNodeInstancesStatuses(const smproto::OtherNodeInstancesStatuses& statuses);
+    Error ProcessInstanceStatus(const smproto::InstanceStatus& status);
 
     Config                                     mConfig {};
     std::string                                mNodeID;
@@ -298,6 +305,8 @@ private:
     logging::LogProviderItf*                   mLogProvider {};
     aos::monitoring::MonitoringItf*            mMonitoring {};
     aos::instancestatusprovider::ProviderItf*  mInstanceStatusProvider {};
+    aos::statushandler::ProviderItf*           mStatusProvider {};
+    statushandler::HandlerItf*                 mStatusHandler {};
     aos::nodeconfig::JSONProviderItf*          mJSONProvider {};
     bool                                       mSecureConnection {};
     std::shared_ptr<grpc::ChannelCredentials>  mCredentials;
@@ -310,6 +319,7 @@ private:
     std::thread                                       mConnectionThread;
     mutable std::mutex                                mMutex;
     bool                                              mStopped {true};
+    bool                                              mNodeStatusesSent {};
     std::optional<servicemanager::v5::ConnectionEnum> mConnectionStatus;
     std::condition_variable                           mStoppedCV;
 

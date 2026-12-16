@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <atomic>
 #include <future>
 #include <thread>
 
@@ -12,11 +13,11 @@
 #include <google/protobuf/util/message_differencer.h>
 
 #include <core/common/tests/mocks/certprovidermock.hpp>
+#include <core/common/tests/mocks/instancestatusprovidermock.hpp>
 #include <core/common/tests/utils/log.hpp>
 
 #include <common/iamclient/tests/mocks/tlscredentialsmock.hpp>
 #include <core/common/networkmanager/tests/mocks/pendingupdatehandlermock.hpp>
-#include <core/common/tests/mocks/instancestatusprovidermock.hpp>
 #include <core/sm/tests/mocks/launchermock.hpp>
 #include <core/sm/tests/mocks/resourcemanagermock.hpp>
 #include <sm/smclient/smclient.hpp>
@@ -25,6 +26,7 @@
 #include <sm/smclient/tests/mocks/monitoringmock.hpp>
 #include <sm/smclient/tests/mocks/nodeconfighandlermock.hpp>
 #include <sm/smclient/tests/mocks/runtimeinfoprovidermock.hpp>
+#include <sm/smclient/tests/mocks/statushandlermock.hpp>
 #include <sm/smclient/tests/stubs/smservicestub.hpp>
 
 using namespace testing;
@@ -107,6 +109,8 @@ protected:
     testing::NiceMock<sm::logging::LogProviderMock>                  mLogProvider;
     testing::NiceMock<monitoring::MonitoringMock>                    mMonitoring;
     testing::NiceMock<instancestatusprovider::ProviderMock>          mInstanceStatusProvider;
+    testing::NiceMock<sm::statushandler::StatusProviderMock>         mStatusProvider;
+    testing::NiceMock<sm::statushandler::StatusHandlerMock>          mStatusHandler;
     testing::NiceMock<nodeconfig::JSONProviderMock>                  mJSONProvider;
     testing::NiceMock<PendingUpdateHandlerMock>                      mPendingUpdateHandler;
 };
@@ -140,8 +144,8 @@ TEST_F(SMClientTest, RegisterSMSucceeds)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -165,7 +169,7 @@ TEST_F(SMClientTest, RegisterSMSucceeds)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -217,8 +221,8 @@ TEST_F(SMClientTest, SendSMInfoWithMultipleRuntimesAndResources)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -234,7 +238,7 @@ TEST_F(SMClientTest, SendSMInfoWithMultipleRuntimesAndResources)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -282,8 +286,8 @@ TEST_F(SMClientTest, SendNodeInstancesStatusWithMultipleInstances)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -301,7 +305,7 @@ TEST_F(SMClientTest, SendNodeInstancesStatusWithMultipleInstances)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -320,7 +324,7 @@ TEST_F(SMClientTest, ClientNotStarted)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     EXPECT_CALL(*server, OnSMInfo(_)).Times(0);
@@ -355,8 +359,8 @@ TEST_F(SMClientTest, SecondStartReturnsError)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -368,7 +372,7 @@ TEST_F(SMClientTest, SecondStartReturnsError)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -410,8 +414,8 @@ TEST_F(SMClientTest, SendNodeInstancesStatusesCallback)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -423,7 +427,7 @@ TEST_F(SMClientTest, SendNodeInstancesStatusesCallback)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -449,7 +453,7 @@ TEST_F(SMClientTest, SendNodeInstancesStatusesCallback)
     ASSERT_TRUE(err.IsNone()) << "Stop failed";
 }
 
-TEST_F(SMClientTest, SendUpdateInstancesStatusesCallback)
+TEST_F(SMClientTest, SendInstanceStatus)
 {
     auto server = std::make_unique<SMServiceStub>(GetConfig().mCMServerURL);
     auto client = std::make_unique<sm::smclient::SMClient>();
@@ -474,8 +478,8 @@ TEST_F(SMClientTest, SendUpdateInstancesStatusesCallback)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -484,11 +488,15 @@ TEST_F(SMClientTest, SendUpdateInstancesStatusesCallback)
 
     EXPECT_CALL(*server, OnSMInfo(_)).Times(1);
     EXPECT_CALL(*server, OnNodeInstancesStatus(_)).Times(1);
-    EXPECT_CALL(*server, OnUpdateInstancesStatus(_)).Times(1);
+    EXPECT_CALL(*server, OnInstanceStatus(_)).WillOnce(Invoke([](const smproto::InstanceStatus& status) {
+        EXPECT_EQ(status.instance().item_id(), "update-service");
+        EXPECT_EQ(status.node_id(), "test-node");
+        EXPECT_EQ(status.state(), "active");
+    }));
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -498,18 +506,103 @@ TEST_F(SMClientTest, SendUpdateInstancesStatusesCallback)
     server->WaitSMInfo();
     server->WaitNodeInstancesStatus();
 
-    InstanceStatusArray updateStatuses;
-    InstanceStatus      status;
+    InstanceStatus status;
     static_cast<InstanceIdent&>(status)
         = InstanceIdent {"update-service", "1.0.0", "subject1", 2, UpdateItemTypeEnum::eService};
     status.mVersion   = "3.0.0";
     status.mRuntimeID = "runtime1";
+    status.mNodeID    = "test-node";
     status.mState     = InstanceStateEnum::eActive;
-    updateStatuses.PushBack(status);
 
-    client->SendUpdateInstancesStatuses(updateStatuses);
+    err = client->SendInstanceStatus(status);
+    ASSERT_TRUE(err.IsNone()) << "SendInstanceStatus failed";
 
-    server->WaitUpdateInstancesStatus();
+    server->WaitInstanceStatus();
+
+    err = client->Stop();
+    ASSERT_TRUE(err.IsNone()) << "Stop failed";
+}
+
+TEST_F(SMClientTest, InstanceStatusIsSentAfterLaunchFinished)
+{
+    auto server = std::make_unique<SMServiceStub>(GetConfig().mCMServerURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    auto runtimes  = CreateRuntimeInfos();
+    auto resources = CreateResourceInfos();
+    auto statuses  = CreateInstanceStatuses();
+
+    std::promise<void> launchFinished;
+    auto               launchFinishedFuture = launchFinished.get_future().share();
+    std::atomic_bool   launched {};
+
+    EXPECT_CALL(mTLSCredentials, GetTLSClientCredentials())
+        .WillRepeatedly(Return(aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {
+            grpc::InsecureChannelCredentials(), aos::ErrorEnum::eNone}));
+    EXPECT_CALL(mRuntimeInfoProvider, GetRuntimesInfos(_)).WillRepeatedly(Invoke([&runtimes](Array<RuntimeInfo>& out) {
+        for (const auto& item : *runtimes) {
+            out.PushBack(item);
+        }
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(mResourceInfoProvider, GetResourcesInfos(_))
+        .WillRepeatedly(Invoke([&resources](Array<ResourceInfo>& out) {
+            for (const auto& item : *resources) {
+                out.PushBack(item);
+            }
+            return ErrorEnum::eNone;
+        }));
+    // The launcher provides the statuses when the launch is finished.
+    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
+        .WillRepeatedly(Invoke([launchFinishedFuture](Array<InstanceStatus>&) {
+            launchFinishedFuture.wait();
+
+            return ErrorEnum::eNone;
+        }));
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
+            for (const auto& item : *statuses) {
+                out.PushBack(item);
+            }
+            return ErrorEnum::eNone;
+        }));
+
+    EXPECT_CALL(*server, OnSMInfo(_)).Times(1);
+    EXPECT_CALL(*server, OnNodeInstancesStatus(_)).WillOnce(Invoke([&launched](const smproto::NodeInstancesStatus&) {
+        EXPECT_TRUE(launched.load());
+    }));
+    EXPECT_CALL(*server, OnInstanceStatus(_)).Times(1);
+
+    auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
+        mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
+    ASSERT_TRUE(err.IsNone()) << "Init failed";
+
+    err = client->Start();
+    ASSERT_TRUE(err.IsNone()) << "Start failed";
+
+    server->WaitRegistered();
+    server->WaitSMInfo();
+
+    InstanceStatus status;
+    static_cast<InstanceIdent&>(status)
+        = InstanceIdent {"update-service", "1.0.0", "subject1", 2, UpdateItemTypeEnum::eService};
+    status.mNodeID = "test-node";
+    status.mState  = InstanceStateEnum::eActive;
+
+    // CM gets the instance status with the node instances statuses, which are sent when the launch is finished.
+    err = client->SendInstanceStatus(status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eWrongState)) << err.Message();
+
+    launched = true;
+    launchFinished.set_value();
+
+    server->WaitNodeInstancesStatus();
+
+    err = client->SendInstanceStatus(status);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    server->WaitInstanceStatus();
 
     err = client->Stop();
     ASSERT_TRUE(err.IsNone()) << "Stop failed";
@@ -540,8 +633,8 @@ TEST_F(SMClientTest, SendMonitoringData)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -561,7 +654,7 @@ TEST_F(SMClientTest, SendMonitoringData)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -626,8 +719,8 @@ TEST_F(SMClientTest, SendAlert)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -688,7 +781,7 @@ TEST_F(SMClientTest, SendAlert)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -810,8 +903,8 @@ TEST_F(SMClientTest, GetBlobInfo)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -823,7 +916,7 @@ TEST_F(SMClientTest, GetBlobInfo)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -879,8 +972,8 @@ TEST_F(SMClientTest, ProcessGetNodeConfigStatus)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -902,7 +995,7 @@ TEST_F(SMClientTest, ProcessGetNodeConfigStatus)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -944,8 +1037,8 @@ TEST_F(SMClientTest, ProcessRunInstancesRequest)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -976,7 +1069,7 @@ TEST_F(SMClientTest, ProcessRunInstancesRequest)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -994,6 +1087,77 @@ TEST_F(SMClientTest, ProcessRunInstancesRequest)
     server->SendRunInstancesRequest({startInstance});
 
     EXPECT_TRUE(server->WaitRunInstancesResponse());
+
+    err = client->Stop();
+    ASSERT_TRUE(err.IsNone()) << "Stop failed";
+}
+
+TEST_F(SMClientTest, ProcessOtherNodesInstancesStatuses)
+{
+    auto server = std::make_unique<SMServiceStub>(GetConfig().mCMServerURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    EXPECT_CALL(mTLSCredentials, GetTLSClientCredentials())
+        .WillRepeatedly(Return(aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {
+            grpc::InsecureChannelCredentials(), aos::ErrorEnum::eNone}));
+
+    std::promise<void> otherStatusesReceived;
+    std::promise<void> otherStatusReceived;
+
+    EXPECT_CALL(mStatusHandler, SetOtherNodesInstancesStatuses(_))
+        .WillOnce(Invoke([&otherStatusesReceived](const Array<InstanceStatus>& statuses) {
+            EXPECT_EQ(statuses.Size(), 2);
+
+            if (statuses.Size() == 2) {
+                EXPECT_EQ(statuses[0].mItemID, "service1");
+                EXPECT_EQ(statuses[0].mNodeID, "node1");
+                EXPECT_EQ(statuses[1].mItemID, "service2");
+                EXPECT_TRUE(statuses[1].mNodeID.IsEmpty());
+            }
+
+            otherStatusesReceived.set_value();
+
+            return ErrorEnum::eNone;
+        }));
+    EXPECT_CALL(mStatusHandler, SetOtherNodeInstanceStatus(_))
+        .WillOnce(Invoke([&otherStatusReceived](const InstanceStatus& status) {
+            EXPECT_EQ(status.mItemID, "service3");
+            EXPECT_EQ(status.mNodeID, "node2");
+            EXPECT_EQ(status.mState, InstanceStateEnum::eActive);
+
+            otherStatusReceived.set_value();
+
+            return ErrorEnum::eNone;
+        }));
+
+    auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
+        mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
+    ASSERT_TRUE(err.IsNone()) << "Init failed";
+
+    err = client->Start();
+    ASSERT_TRUE(err.IsNone()) << "Start failed";
+
+    server->WaitRegistered();
+    server->WaitSMInfo();
+    server->WaitNodeInstancesStatus();
+
+    auto createStatus = [](const std::string& itemID, const std::string& nodeID) {
+        smproto::InstanceStatus status;
+
+        status.mutable_instance()->set_item_id(itemID);
+        status.mutable_instance()->set_subject_id("subject1");
+        status.set_node_id(nodeID);
+        status.set_state("active");
+
+        return status;
+    };
+
+    server->SendOtherNodeInstancesStatuses({createStatus("service1", "node1"), createStatus("service2", "")});
+    server->SendInstanceStatus(createStatus("service3", "node2"));
+
+    EXPECT_EQ(otherStatusesReceived.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_EQ(otherStatusReceived.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
 
     err = client->Stop();
     ASSERT_TRUE(err.IsNone()) << "Stop failed";
@@ -1024,8 +1188,8 @@ TEST_F(SMClientTest, ProcessGetAverageMonitoring)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -1052,7 +1216,7 @@ TEST_F(SMClientTest, ProcessGetAverageMonitoring)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -1094,8 +1258,8 @@ TEST_F(SMClientTest, ProcessSystemLogRequest)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -1113,7 +1277,7 @@ TEST_F(SMClientTest, ProcessSystemLogRequest)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -1156,8 +1320,8 @@ TEST_F(SMClientTest, GetNodeNetworkParams)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -1182,7 +1346,7 @@ TEST_F(SMClientTest, GetNodeNetworkParams)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -1230,8 +1394,8 @@ TEST_F(SMClientTest, AllocateInstanceNetwork)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -1259,7 +1423,7 @@ TEST_F(SMClientTest, AllocateInstanceNetwork)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -1311,8 +1475,8 @@ TEST_F(SMClientTest, ReleaseInstanceNetwork)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -1335,7 +1499,7 @@ TEST_F(SMClientTest, ReleaseInstanceNetwork)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -1379,8 +1543,8 @@ TEST_F(SMClientTest, ReleaseNodeNetwork)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -1400,7 +1564,7 @@ TEST_F(SMClientTest, ReleaseNodeNetwork)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -1442,8 +1606,8 @@ TEST_F(SMClientTest, SubscribeInstanceNetworkUpdates_ReceivesUpdate)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -1455,7 +1619,7 @@ TEST_F(SMClientTest, SubscribeInstanceNetworkUpdates_ReceivesUpdate)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -1522,8 +1686,8 @@ TEST_F(SMClientTest, SubscribeInstanceNetworkUpdates_ReceivesUnitNetworksUpdate)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -1535,7 +1699,7 @@ TEST_F(SMClientTest, SubscribeInstanceNetworkUpdates_ReceivesUnitNetworksUpdate)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -1595,8 +1759,8 @@ TEST_F(SMClientTest, SubscribeInstanceNetworkUpdates_SkipsInvalidUnitNetworksUpd
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -1608,7 +1772,7 @@ TEST_F(SMClientTest, SubscribeInstanceNetworkUpdates_SkipsInvalidUnitNetworksUpd
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone()) << "Init failed";
 
     err = client->Start();
@@ -1671,8 +1835,8 @@ TEST_F(SMClientTest, SyncNetworkState_SendsStateToServer)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -1684,7 +1848,7 @@ TEST_F(SMClientTest, SyncNetworkState_SendsStateToServer)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone());
 
     err = client->Start();
@@ -1729,6 +1893,100 @@ TEST_F(SMClientTest, SyncNetworkState_SendsStateToServer)
     ASSERT_TRUE(err.IsNone()) << "Stop failed";
 }
 
+TEST_F(SMClientTest, CloudConnectionListenerMaySendThroughClient)
+{
+    auto server = std::make_unique<SMServiceStub>(GetConfig().mCMServerURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    auto runtimes  = CreateRuntimeInfos();
+    auto resources = CreateResourceInfos();
+    auto statuses  = CreateInstanceStatuses();
+
+    EXPECT_CALL(mTLSCredentials, GetTLSClientCredentials())
+        .WillRepeatedly(Return(aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {
+            grpc::InsecureChannelCredentials(), aos::ErrorEnum::eNone}));
+    EXPECT_CALL(mRuntimeInfoProvider, GetRuntimesInfos(_)).WillRepeatedly(Invoke([&runtimes](Array<RuntimeInfo>& out) {
+        for (const auto& item : *runtimes) {
+            out.PushBack(item);
+        }
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(mResourceInfoProvider, GetResourcesInfos(_))
+        .WillRepeatedly(Invoke([&resources](Array<ResourceInfo>& out) {
+            for (const auto& item : *resources) {
+                out.PushBack(item);
+            }
+            return ErrorEnum::eNone;
+        }));
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
+            for (const auto& item : *statuses) {
+                out.PushBack(item);
+            }
+            return ErrorEnum::eNone;
+        }));
+
+    EXPECT_CALL(*server, OnSMInfo(_)).Times(1);
+    EXPECT_CALL(*server, OnNodeInstancesStatus(_)).Times(1);
+    EXPECT_CALL(*server, OnInstanceStatus(_)).Times(1);
+
+    auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
+        mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
+    ASSERT_TRUE(err.IsNone());
+
+    // The launcher is a cloud connection listener, and it sends the instances statuses through the client.
+    struct TestConnectionListener : public aos::cloudconnection::ConnectionListenerItf {
+        explicit TestConnectionListener(sm::smclient::SMClient& client)
+            : mClient(client)
+        {
+        }
+
+        void OnConnect() override
+        {
+            InstanceStatus status;
+
+            static_cast<InstanceIdent&>(status)
+                = InstanceIdent {"service1", "1.0.0", "subject1", 0, UpdateItemTypeEnum::eService};
+            status.mState = InstanceStateEnum::eActive;
+
+            mSendErr = mClient.SendInstanceStatus(status);
+            mConnected.set_value();
+        }
+
+        void OnDisconnect() override { }
+
+        sm::smclient::SMClient& mClient;
+        Error                   mSendErr;
+        std::promise<void>      mConnected;
+    };
+
+    TestConnectionListener listener {*client};
+
+    err = client->SubscribeListener(listener);
+    ASSERT_TRUE(err.IsNone());
+
+    err = client->Start();
+    ASSERT_TRUE(err.IsNone());
+
+    server->WaitRegistered();
+    server->WaitSMInfo();
+    server->WaitNodeInstancesStatus();
+
+    server->SendConnectionStatus(smproto::ConnectionEnum::CONNECTED);
+
+    ASSERT_EQ(listener.mConnected.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_TRUE(listener.mSendErr.IsNone()) << listener.mSendErr.Message();
+
+    server->WaitInstanceStatus();
+
+    err = client->UnsubscribeListener(listener);
+    ASSERT_TRUE(err.IsNone());
+
+    err = client->Stop();
+    ASSERT_TRUE(err.IsNone()) << "Stop failed";
+}
+
 TEST_F(SMClientTest, SubscribeListener_NotifiesOnConnect)
 {
     auto server = std::make_unique<SMServiceStub>(GetConfig().mCMServerURL);
@@ -1754,8 +2012,8 @@ TEST_F(SMClientTest, SubscribeListener_NotifiesOnConnect)
             }
             return ErrorEnum::eNone;
         }));
-    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
-        .WillRepeatedly(Invoke([&statuses](Array<InstanceStatus>& out) {
+    EXPECT_CALL(mStatusProvider, GetNodeInstancesStatuses(_, _))
+        .WillRepeatedly(Invoke([&statuses](const String&, Array<InstanceStatus>& out) {
             for (const auto& item : *statuses) {
                 out.PushBack(item);
             }
@@ -1767,7 +2025,7 @@ TEST_F(SMClientTest, SubscribeListener_NotifiesOnConnect)
 
     auto err = client->Init(GetConfig(), "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
         mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
-        mJSONProvider, mPendingUpdateHandler, false);
+        mStatusProvider, mStatusHandler, mJSONProvider, mPendingUpdateHandler, false);
     ASSERT_TRUE(err.IsNone());
 
     struct TestConnectListener : public aos::sm::smclient::ConnectListenerItf {
