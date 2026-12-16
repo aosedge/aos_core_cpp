@@ -5,10 +5,12 @@
  */
 
 #include <future>
+#include <mutex>
 
 #include <gmock/gmock.h>
 
 #include <core/common/tests/utils/log.hpp>
+#include <core/common/tests/utils/utils.hpp>
 
 #include <sm/launcher/runtimes/container/runner.hpp>
 
@@ -487,6 +489,111 @@ TEST_F(ContainerRunnerTest, RestartBurstLimitExceeded)
     sleep(3);
 
     EXPECT_TRUE(mRunner.StopInstance("service0").IsNone());
+
+    mRunner.Stop();
+}
+
+TEST_F(ContainerRunnerTest, GetInstanceStatus)
+{
+    EXPECT_CALL(mContainerRunnerMock, GetContainerStatus("service0"))
+        .WillOnce(Return(RetWithError<ContainerStatus>({"service0", InstanceStateEnum::eActive, {}})));
+    EXPECT_CALL(mContainerRunnerMock, GetContainerStatus("service1"))
+        .WillOnce(Return(RetWithError<ContainerStatus>({}, ErrorEnum::eNotFound)));
+
+    EXPECT_EQ(
+        mRunner.GetInstanceStatus("service0"), (RunStatus {"service0", InstanceStateEnum::eActive, ErrorEnum::eNone}));
+    EXPECT_EQ(mRunner.GetInstanceStatus("service1"),
+        (RunStatus {"service1", InstanceStateEnum::eFailed, ErrorEnum::eNotFound}));
+}
+
+TEST_F(ContainerRunnerTest, WatchInstance)
+{
+    EXPECT_CALL(mContainerRunnerMock, GetContainerStatus("service0"))
+        .WillOnce(Return(RetWithError<ContainerStatus>({"service0", InstanceStateEnum::eActive, {}})));
+    EXPECT_CALL(mContainerRunnerMock, GetContainerStatus("service1"))
+        .WillOnce(Return(RetWithError<ContainerStatus>({}, ErrorEnum::eFailed)));
+
+    // Watching doesn't start the container, it only takes it under monitoring.
+    EXPECT_CALL(mContainerRunnerMock, StartContainer(_)).Times(0);
+
+    EXPECT_EQ(
+        mRunner.WatchInstance("service0", {}), (RunStatus {"service0", InstanceStateEnum::eActive, ErrorEnum::eNone}));
+
+    auto status = mRunner.WatchInstance("service1", {});
+
+    EXPECT_EQ(status.mInstanceID, "service1");
+    EXPECT_EQ(status.mState, InstanceStateEnum::eFailed);
+    EXPECT_TRUE(status.mError.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(status.mError);
+}
+
+TEST_F(ContainerRunnerTest, StopInstanceIgnoresMissingContainer)
+{
+    EXPECT_CALL(mContainerRunnerMock, StopContainer("service0")).WillOnce(Return(ErrorEnum::eNotFound));
+    EXPECT_CALL(mContainerRunnerMock, RemoveContainer("service0")).WillOnce(Return(ErrorEnum::eNotFound));
+
+    auto err = mRunner.StopInstance("service0");
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(ContainerRunnerTest, StopInstanceReturnsFirstError)
+{
+    EXPECT_CALL(mContainerRunnerMock, StopContainer("service0")).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mContainerRunnerMock, RemoveContainer("service0")).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto err = mRunner.StopInstance("service0");
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    // Remove is still done when stop fails, but the stop error is reported.
+    EXPECT_CALL(mContainerRunnerMock, StopContainer("service0")).WillOnce(Return(ErrorEnum::eRuntime));
+    EXPECT_CALL(mContainerRunnerMock, RemoveContainer("service0")).WillOnce(Return(ErrorEnum::eFailed));
+
+    err = mRunner.StopInstance("service0");
+    EXPECT_TRUE(err.Is(ErrorEnum::eRuntime)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(ContainerRunnerTest, StopTwice)
+{
+    mRunner.Start();
+
+    EXPECT_TRUE(mRunner.Stop().IsNone());
+    EXPECT_TRUE(mRunner.Stop().IsNone());
+}
+
+// Takes about 1 second: the restart is done by the status poll loop.
+TEST_F(ContainerRunnerTest, RestartContinuesOnRemoveAndStartErrors)
+{
+    RunParameters params = {{500 * Time::cMilliseconds}, {0}, {3}};
+
+    ContainerStatus              activeStatus   = {"service0", InstanceStateEnum::eActive, {}};
+    std::vector<ContainerStatus> failedStatuses = {{"service0", InstanceStateEnum::eFailed, {}}};
+
+    std::promise<void> restartedPromise;
+    std::once_flag     restartedFlag;
+
+    EXPECT_CALL(mContainerRunnerMock, StartContainer("service0"))
+        .WillOnce(Return(ErrorEnum::eNone))
+        .WillRepeatedly(InvokeWithoutArgs([&restartedPromise, &restartedFlag]() -> Error {
+            std::call_once(restartedFlag, [&restartedPromise]() { restartedPromise.set_value(); });
+
+            return ErrorEnum::eFailed;
+        }));
+    EXPECT_CALL(mContainerRunnerMock, GetContainerStatus("service0"))
+        .WillOnce(Return(RetWithError<ContainerStatus>(activeStatus)));
+    EXPECT_CALL(mContainerRunnerMock, ListContainers())
+        .WillRepeatedly(Return(RetWithError<std::vector<ContainerStatus>>(failedStatuses)));
+    EXPECT_CALL(mContainerRunnerMock, RemoveContainer("service0")).WillRepeatedly(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(mContainerRunnerMock, StopContainer("service0")).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mRunStatusReceiver, UpdateRunStatus(_)).WillRepeatedly(Return(Error()));
+
+    mRunner.Start();
+
+    EXPECT_EQ(mRunner.StartInstance("service0", params).mState, InstanceStateEnum::eActive);
+
+    // Restart is still attempted when removing the old container fails.
+    EXPECT_EQ(restartedPromise.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    auto err = mRunner.StopInstance("service0");
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
 
     mRunner.Stop();
 }

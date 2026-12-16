@@ -183,3 +183,94 @@ TEST_F(DNSServerTest, EachAliasResolvesBareAndFullyQualified)
 
     EXPECT_EQ(ReadHosts(), "10.0.0.5\ta1\ta1.net1\ta2\ta2.net1 # inst1\n");
 }
+
+/***********************************************************************************************************************
+ * Error paths
+ **********************************************************************************************************************/
+
+TEST_F(DNSServerTest, InitFailsIfStorageDirDoesNotExist)
+{
+    EXPECT_FALSE(mInstance.Init(cNetworkID, (mTempDir / "missing").string(), mSpawner, cFakePID).IsNone());
+}
+
+TEST_F(DNSServerTest, InitSkipsMalformedLines)
+{
+    // No instance mark, empty instance ID, no IP, no names.
+    WriteHosts("10.0.0.1\tapp0\n10.0.0.2\tapp1 # \n # inst2\n10.0.0.3 # inst3\n10.0.0.5\tapp5\tapp5.net1 # inst5\n");
+
+    InitInstance();
+
+    EXPECT_CALL(mSpawner, Signal(cFakePID, SIGHUP)).WillOnce(Return(ErrorEnum::eNone));
+
+    ASSERT_TRUE(mInstance.AddHost("inst6", MakeParams("10.0.0.6", {"app6"})).IsNone());
+
+    EXPECT_EQ(ReadHosts(), "10.0.0.5\tapp5\tapp5.net1 # inst5\n10.0.0.6\tapp6\tapp6.net1 # inst6\n");
+}
+
+TEST_F(DNSServerTest, AddHostFailsIfHostsFileCannotBeWritten)
+{
+    InitInstance();
+
+    std::filesystem::remove_all(mTempDir);
+
+    // No reload is signalled if the hosts file was not written.
+    EXPECT_FALSE(mInstance.AddHost("inst1", MakeParams("10.0.0.5", {"app1"})).IsNone());
+}
+
+TEST_F(DNSServerTest, RemoveHostFailsIfHostsFileCannotBeWritten)
+{
+    InitInstance();
+
+    EXPECT_CALL(mSpawner, Signal(cFakePID, SIGHUP)).WillOnce(Return(ErrorEnum::eNone));
+
+    ASSERT_TRUE(mInstance.AddHost("inst1", MakeParams("10.0.0.5", {"app1"})).IsNone());
+
+    std::filesystem::remove_all(mTempDir);
+
+    EXPECT_FALSE(mInstance.RemoveHost("inst1").IsNone());
+}
+
+TEST_F(DNSServerTest, AddHostFailsIfWriteFails)
+{
+    InitInstance();
+
+    // Writing to /dev/full always fails, but the stream reports it only once its buffer is flushed, so add hosts
+    // until the accumulated hosts file does not fit into the buffer anymore.
+    std::filesystem::remove(mTempDir / "addnhosts");
+    std::filesystem::create_symlink("/dev/full", mTempDir / "addnhosts");
+
+    EXPECT_CALL(mSpawner, Signal(cFakePID, SIGHUP)).WillRepeatedly(Return(ErrorEnum::eNone));
+
+    const std::string alias(60, 'a');
+
+    Error err;
+
+    for (int i = 0; i < 500 && err.IsNone(); ++i) {
+        err = mInstance.AddHost(("inst" + std::to_string(i)).c_str(), MakeParams("10.0.0.5", {alias.c_str()}));
+    }
+
+    EXPECT_TRUE(err.Is(ErrorEnum::eRuntime));
+}
+
+TEST_F(DNSServerTest, AddHostWithoutAliasesWritesNothing)
+{
+    InitInstance();
+
+    EXPECT_CALL(mSpawner, Signal(cFakePID, SIGHUP)).WillOnce(Return(ErrorEnum::eNone));
+
+    ASSERT_TRUE(mInstance.AddHost("inst1", MakeParams("10.0.0.5", {})).IsNone());
+
+    EXPECT_TRUE(ReadHosts().empty());
+}
+
+TEST_F(DNSServerTest, AddHostFailsIfReloadFails)
+{
+    InitInstance();
+
+    EXPECT_CALL(mSpawner, Signal(cFakePID, SIGHUP)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+
+    EXPECT_FALSE(mInstance.AddHost("inst1", MakeParams("10.0.0.5", {"app1"})).IsNone());
+
+    // The record is stored anyway.
+    EXPECT_EQ(ReadHosts(), "10.0.0.5\tapp1\tapp1.net1 # inst1\n");
+}

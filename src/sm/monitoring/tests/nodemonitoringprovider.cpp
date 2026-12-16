@@ -88,4 +88,98 @@ TEST_F(ResourceUsageProviderTest, GetNodeMonitoringData)
     ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
 }
 
+/***********************************************************************************************************************
+ * Suite without default expectations
+ **********************************************************************************************************************/
+
+class NodeMonitoringProviderErrorsTest : public Test {
+public:
+    void SetUp() override
+    {
+        tests::utils::InitLog();
+
+        mNodeInfo.mMaxDMIPS = 10000;
+        mNodeInfo.mPartitions.EmplaceBack();
+        mNodeInfo.mPartitions.Back().mName = "root";
+        mNodeInfo.mPartitions.Back().mPath = "/";
+    }
+
+    NodeMonitoringProvider      mNodeMonitoringProvider;
+    TrafficProviderMock         mTrafficProvider;
+    CurrentNodeInfoProviderMock mNodeInfoProvider;
+    NodeInfo                    mNodeInfo;
+};
+
+TEST_F(NodeMonitoringProviderErrorsTest, StartFailsIfNodeInfoIsNotAvailable)
+{
+    ASSERT_TRUE(mNodeMonitoringProvider.Init(mNodeInfoProvider, mTrafficProvider).IsNone());
+
+    EXPECT_CALL(mNodeInfoProvider, GetCurrentNodeInfo).WillOnce(Return(ErrorEnum::eNotFound));
+
+    auto err = mNodeMonitoringProvider.Start();
+
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(NodeMonitoringProviderErrorsTest, GetNodeMonitoringDataFailsIfPartitionIsNotAccessible)
+{
+    mNodeInfo.mPartitions.Back().mPath = "/not/existing/partition/path";
+
+    ASSERT_TRUE(mNodeMonitoringProvider.Init(mNodeInfoProvider, mTrafficProvider).IsNone());
+
+    EXPECT_CALL(mNodeInfoProvider, GetCurrentNodeInfo)
+        .WillOnce(DoAll(SetArgReferee<0>(mNodeInfo), Return(ErrorEnum::eNone)));
+
+    ASSERT_TRUE(mNodeMonitoringProvider.Start().IsNone());
+
+    EXPECT_CALL(mTrafficProvider, GetSystemTraffic).Times(0);
+
+    auto monitoringData = std::make_unique<MonitoringData>();
+
+    EXPECT_FALSE(mNodeMonitoringProvider.GetNodeMonitoringData(*monitoringData).IsNone());
+}
+
+TEST_F(NodeMonitoringProviderErrorsTest, GetNodeMonitoringDataFailsIfTrafficIsNotAvailable)
+{
+    ASSERT_TRUE(mNodeMonitoringProvider.Init(mNodeInfoProvider, mTrafficProvider).IsNone());
+
+    EXPECT_CALL(mNodeInfoProvider, GetCurrentNodeInfo)
+        .WillOnce(DoAll(SetArgReferee<0>(mNodeInfo), Return(ErrorEnum::eNone)));
+
+    ASSERT_TRUE(mNodeMonitoringProvider.Start().IsNone());
+
+    EXPECT_CALL(mTrafficProvider, GetSystemTraffic).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto monitoringData = std::make_unique<MonitoringData>();
+
+    auto err = mNodeMonitoringProvider.GetNodeMonitoringData(*monitoringData);
+
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(NodeMonitoringProviderErrorsTest, GetNodeMonitoringDataWithoutPartitions)
+{
+    mNodeInfo.mPartitions.Clear();
+
+    ASSERT_TRUE(mNodeMonitoringProvider.Init(mNodeInfoProvider, mTrafficProvider).IsNone());
+
+    EXPECT_CALL(mNodeInfoProvider, GetCurrentNodeInfo)
+        .WillOnce(DoAll(SetArgReferee<0>(mNodeInfo), Return(ErrorEnum::eNone)));
+
+    ASSERT_TRUE(mNodeMonitoringProvider.Start().IsNone());
+
+    EXPECT_CALL(mTrafficProvider, GetSystemTraffic)
+        .WillOnce(DoAll(SetArgReferee<0>(10), SetArgReferee<1>(20), Return(ErrorEnum::eNone)));
+
+    auto monitoringData = std::make_unique<MonitoringData>();
+
+    auto err = mNodeMonitoringProvider.GetNodeMonitoringData(*monitoringData);
+
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_TRUE(monitoringData->mPartitions.IsEmpty());
+    EXPECT_EQ(monitoringData->mDownload, 10);
+    EXPECT_EQ(monitoringData->mUpload, 20);
+}
+
 } // namespace aos::sm::monitoring

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <functional>
 #include <future>
 #include <thread>
 
@@ -12,7 +13,9 @@
 #include <google/protobuf/util/message_differencer.h>
 
 #include <core/common/tests/mocks/certprovidermock.hpp>
+#include <core/common/tests/mocks/cloudconnectionmock.hpp>
 #include <core/common/tests/utils/log.hpp>
+#include <core/common/tests/utils/utils.hpp>
 
 #include <common/iamclient/tests/mocks/tlscredentialsmock.hpp>
 #include <core/common/networkmanager/tests/mocks/pendingupdatehandlermock.hpp>
@@ -97,6 +100,60 @@ protected:
 
         return statuses;
     }
+
+    static sm::smclient::Config GetLocalConfig(
+        const std::string& url = cLocalURL, Duration reconnectTimeout = 100 * Time::cMilliseconds)
+    {
+        auto config = GetConfig();
+
+        config.mCMServerURL        = url;
+        config.mCMReconnectTimeout = reconnectTimeout;
+
+        return config;
+    }
+
+    static RetWithError<std::shared_ptr<grpc::ChannelCredentials>> InsecureCredentials()
+    {
+        return {grpc::InsecureChannelCredentials(), ErrorEnum::eNone};
+    }
+
+    void SetDefaultExpectations()
+    {
+        ON_CALL(mTLSCredentials, GetTLSClientCredentials()).WillByDefault(Return(InsecureCredentials()));
+        ON_CALL(mTLSCredentials, GetMTLSClientCredentials(_)).WillByDefault(Return(InsecureCredentials()));
+        ON_CALL(mRuntimeInfoProvider, GetRuntimesInfos(_)).WillByDefault(Invoke([](Array<RuntimeInfo>& out) {
+            RuntimeInfo runtime;
+
+            runtime.mRuntimeID   = "runtime1";
+            runtime.mRuntimeType = "runc";
+
+            return out.PushBack(runtime);
+        }));
+        ON_CALL(mResourceInfoProvider, GetResourcesInfos(_)).WillByDefault(Return(ErrorEnum::eNone));
+        ON_CALL(mInstanceStatusProvider, GetInstancesStatuses(_)).WillByDefault(Return(ErrorEnum::eNone));
+    }
+
+    void InitClient(sm::smclient::SMClient& client, const sm::smclient::Config& config = GetLocalConfig(),
+        bool secureConnection = false)
+    {
+        auto err = client.Init(config, "test-node", mTLSCredentials, mCertProvider, mRuntimeInfoProvider,
+            mResourceInfoProvider, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mInstanceStatusProvider,
+            mJSONProvider, mPendingUpdateHandler, secureConnection);
+        ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+    }
+
+    // Starts the client and waits until the connection handshake with the server is completed.
+    void StartClient(sm::smclient::SMClient& client, SMServiceStub& server)
+    {
+        auto err = client.Start();
+        ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+        ASSERT_TRUE(server.WaitRegistered());
+        ASSERT_TRUE(server.WaitSMInfo());
+        ASSERT_TRUE(server.WaitNodeInstancesStatus());
+    }
+
+    static constexpr auto cLocalURL = "localhost:8360";
 
     testing::NiceMock<TLSCredentialsMock>                            mTLSCredentials;
     testing::NiceMock<aos::iamclient::CertProviderMock>              mCertProvider;
@@ -1791,4 +1848,804 @@ TEST_F(SMClientTest, SubscribeListener_NotifiesOnConnect)
 
     err = client->Stop();
     ASSERT_TRUE(err.IsNone()) << "Stop failed";
+}
+
+/***********************************************************************************************************************
+ * Tests - error paths
+ **********************************************************************************************************************/
+
+TEST_F(SMClientTest, RequestsFailWhenNotConnected)
+{
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client);
+
+    EXPECT_FALSE(client->IsConnected());
+
+    auto monitoringData = std::make_unique<aos::monitoring::NodeMonitoringData>();
+    auto blobInfo       = std::make_unique<BlobInfo>();
+
+    StaticArray<InstanceStatus, 1>           statuses;
+    StaticArray<InstanceNetworkStateInfo, 1> networkStates;
+    InstanceIdent             instance {"service1", "1.0.0", "subject1", 0, UpdateItemTypeEnum::eService};
+    UpdateItemNetworkParams   serviceData;
+    InstanceNetworkAllocation allocation;
+    NetworkParams             networkParams;
+
+    EXPECT_TRUE(client->SendAlert(AlertVariant(SystemAlert {})).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->SendMonitoringData(*monitoringData).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->SendLog(PushLog {}).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->SendNodeInstancesStatuses(statuses).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->SendUpdateInstancesStatuses(statuses).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->GetBlobInfo("sha256:digest", *blobInfo).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->GetNodeNetworkParams("network1", "node1", networkParams).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(
+        client->AllocateInstanceNetwork(instance, "network1", "node1", serviceData, allocation).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->ReleaseInstanceNetwork(instance, "node1").Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->ReleaseNodeNetwork("network1", "node1").Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->SyncNetworkState("node1", networkStates).Is(ErrorEnum::eFailed));
+}
+
+TEST_F(SMClientTest, StartFailsOnCredentialsOrCertSubscriptionError)
+{
+    SetDefaultExpectations();
+
+    // TLS credentials error.
+    {
+        auto client = std::make_unique<sm::smclient::SMClient>();
+
+        InitClient(*client);
+
+        EXPECT_CALL(mTLSCredentials, GetTLSClientCredentials())
+            .WillOnce(Return(RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {nullptr, ErrorEnum::eFailed}))
+            .RetiresOnSaturation();
+
+        EXPECT_TRUE(client->Start().Is(ErrorEnum::eFailed));
+        EXPECT_TRUE(client->Stop().IsNone());
+    }
+
+    // MTLS credentials error.
+    {
+        auto client = std::make_unique<sm::smclient::SMClient>();
+
+        InitClient(*client, GetLocalConfig(), true);
+
+        EXPECT_CALL(mTLSCredentials, GetMTLSClientCredentials(_))
+            .WillOnce(Return(RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {nullptr, ErrorEnum::eNotFound}))
+            .RetiresOnSaturation();
+        EXPECT_CALL(mCertProvider, SubscribeCertKeyListener(_, _)).Times(0);
+
+        EXPECT_TRUE(client->Start().Is(ErrorEnum::eNotFound));
+        EXPECT_TRUE(client->Stop().IsNone());
+
+        Mock::VerifyAndClearExpectations(&mTLSCredentials);
+        Mock::VerifyAndClearExpectations(&mCertProvider);
+        SetDefaultExpectations();
+    }
+
+    // Cert subscription error.
+    {
+        auto client = std::make_unique<sm::smclient::SMClient>();
+
+        InitClient(*client, GetLocalConfig(), true);
+
+        EXPECT_CALL(mCertProvider, SubscribeCertKeyListener(_, _))
+            .WillOnce(Invoke([](const String& storage, iamclient::CertKeyListenerItf&) {
+                EXPECT_EQ(storage, "sm");
+
+                return ErrorEnum::eNotSupported;
+            }));
+        EXPECT_CALL(mCertProvider, UnsubscribeListener(_)).Times(0);
+
+        EXPECT_TRUE(client->Start().Is(ErrorEnum::eNotSupported));
+        EXPECT_TRUE(client->Stop().IsNone());
+    }
+}
+
+TEST_F(SMClientTest, SecureConnectionReconnectsOnCertChange)
+{
+    SetDefaultExpectations();
+
+    auto server = std::make_unique<SMServiceStub>(cLocalURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client, GetLocalConfig(), true);
+
+    auto* listener = static_cast<iamclient::CertKeyListenerItf*>(client.get());
+
+    EXPECT_CALL(mTLSCredentials, GetTLSClientCredentials()).Times(0);
+    EXPECT_CALL(mTLSCredentials, GetMTLSClientCredentials(_))
+        .Times(AtLeast(3))
+        .WillRepeatedly(Invoke([](const String& storage) {
+            EXPECT_EQ(storage, "sm");
+
+            return InsecureCredentials();
+        }));
+    EXPECT_CALL(mCertProvider, SubscribeCertKeyListener(_, _))
+        .WillOnce(Invoke([listener](const String& storage, iamclient::CertKeyListenerItf& subscribed) {
+            EXPECT_EQ(storage, "sm");
+            EXPECT_EQ(&subscribed, listener);
+
+            return ErrorEnum::eNone;
+        }));
+    EXPECT_CALL(mCertProvider, SubscribeRootCertsListener(Ref(*listener))).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mCertProvider, UnsubscribeListener(Ref(*listener))).WillOnce(Return(ErrorEnum::eNone));
+
+    StartClient(*client, *server);
+
+    client->OnCertKeyChanged(CertInfo {});
+
+    // Certificate change drops the connection and the client registers again.
+    EXPECT_TRUE(server->WaitRegistered());
+    EXPECT_TRUE(server->WaitSMInfo());
+    EXPECT_TRUE(server->WaitNodeInstancesStatus());
+
+    ASSERT_TRUE(client->Stop().IsNone());
+
+    // Certificate change after stop is ignored: there is no connection thread to register again.
+    client->OnCertKeyChanged(CertInfo {});
+
+    EXPECT_FALSE(server->WaitRegistered(std::chrono::seconds(0)));
+}
+
+TEST_F(SMClientTest, ReconnectsAfterHandshakeFailures)
+{
+    SetDefaultExpectations();
+
+    auto server = std::make_unique<SMServiceStub>(cLocalURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client, GetLocalConfig(cLocalURL, 10 * Time::cMilliseconds));
+
+    // Start succeeds, the first registration fails on credentials.
+    EXPECT_CALL(mTLSCredentials, GetTLSClientCredentials())
+        .WillOnce(Return(InsecureCredentials()))
+        .WillOnce(Return(RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {nullptr, ErrorEnum::eFailed}))
+        .WillRepeatedly(Return(InsecureCredentials()));
+    // The second registration fails to get resources info.
+    EXPECT_CALL(mResourceInfoProvider, GetResourcesInfos(_))
+        .WillOnce(Return(ErrorEnum::eFailed))
+        .WillRepeatedly(Return(ErrorEnum::eNone));
+    // The third registration fails to get instances statuses.
+    EXPECT_CALL(mInstanceStatusProvider, GetInstancesStatuses(_))
+        .WillOnce(Return(ErrorEnum::eFailed))
+        .WillRepeatedly(Return(ErrorEnum::eNone));
+
+    struct ConnectListener : public sm::smclient::ConnectListenerItf {
+        std::promise<void> mConnected;
+
+        void OnConnect() override { mConnected.set_value(); }
+    };
+
+    ConnectListener listener;
+
+    ASSERT_TRUE(client->SubscribeListener(listener).IsNone());
+
+    ASSERT_TRUE(client->Start().IsNone());
+
+    // Connect listeners are notified only after the full handshake.
+    ASSERT_EQ(listener.mConnected.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    EXPECT_TRUE(server->WaitNodeInstancesStatus());
+
+    ASSERT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(SMClientTest, RequestsFailWhenServerIsDown)
+{
+    SetDefaultExpectations();
+
+    const auto config = GetLocalConfig("localhost:8361");
+
+    auto server = std::make_unique<SMServiceStub>(config.mCMServerURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client, config);
+
+    std::promise<void> reconnected;
+
+    // Handshakes after reconnection fail before anything is written, so the client keeps a stream to the unavailable
+    // server and nobody else writes to it.
+    EXPECT_CALL(mRuntimeInfoProvider, GetRuntimesInfos(_))
+        .WillOnce(Return(ErrorEnum::eNone))
+        .WillOnce(Invoke([&reconnected](Array<RuntimeInfo>&) {
+            reconnected.set_value();
+
+            return ErrorEnum::eFailed;
+        }))
+        .WillRepeatedly(Return(ErrorEnum::eFailed));
+
+    StartClient(*client, *server);
+
+    server->Shutdown();
+    server.reset();
+
+    ASSERT_EQ(reconnected.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    auto monitoringData = std::make_unique<aos::monitoring::NodeMonitoringData>();
+    auto blobInfo       = std::make_unique<BlobInfo>();
+
+    StaticArray<InstanceStatus, 1>           statuses;
+    StaticArray<InstanceNetworkStateInfo, 1> networkStates;
+    InstanceIdent             instance {"service1", "1.0.0", "subject1", 0, UpdateItemTypeEnum::eService};
+    UpdateItemNetworkParams   serviceData;
+    InstanceNetworkAllocation allocation;
+    NetworkParams             networkParams;
+
+    EXPECT_TRUE(client->SendAlert(AlertVariant(SystemAlert {})).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->SendMonitoringData(*monitoringData).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->SendLog(PushLog {}).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->SendNodeInstancesStatuses(statuses).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->SendUpdateInstancesStatuses(statuses).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->GetBlobInfo("sha256:digest", *blobInfo).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->GetNodeNetworkParams("network1", "node1", networkParams).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(
+        client->AllocateInstanceNetwork(instance, "network1", "node1", serviceData, allocation).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->ReleaseInstanceNetwork(instance, "node1").Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->ReleaseNodeNetwork("network1", "node1").Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(client->SyncNetworkState("node1", networkStates).Is(ErrorEnum::eFailed));
+
+    ASSERT_TRUE(client->Stop().IsNone());
+}
+
+/***********************************************************************************************************************
+ * Tests - incoming messages
+ **********************************************************************************************************************/
+
+TEST_F(SMClientTest, ProcessCheckNodeConfig)
+{
+    SetDefaultExpectations();
+
+    auto server = std::make_unique<SMServiceStub>(cLocalURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client);
+
+    EXPECT_CALL(mJSONProvider, NodeConfigFromJSON(_, _)).WillOnce(Invoke([](const String& json, NodeConfig&) {
+        EXPECT_EQ(json, "{\"version\":\"2.0.0\"}");
+
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(mNodeConfigHandler, GetNodeConfigStatus(_)).WillOnce(Invoke([](NodeConfigStatus& status) {
+        status.mState   = UnitConfigStateEnum::eInstalled;
+        status.mVersion = "1.0.0";
+
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(mNodeConfigHandler, CheckNodeConfig(_)).WillOnce(Invoke([](const NodeConfig& config) {
+        EXPECT_EQ(config.mVersion, "2.0.0");
+
+        return Error(ErrorEnum::eInvalidArgument, "invalid config");
+    }));
+    EXPECT_CALL(mNodeConfigHandler, UpdateNodeConfig(_)).Times(0);
+    EXPECT_CALL(*server, OnNodeConfigStatus(_)).WillOnce(Invoke([](const smproto::NodeConfigStatus& status) {
+        EXPECT_EQ(status.state(), "installed");
+        EXPECT_EQ(status.version(), "2.0.0");
+        EXPECT_EQ(status.error().aos_code(), static_cast<int32_t>(ErrorEnum::eInvalidArgument));
+        EXPECT_EQ(status.error().message(), "invalid config");
+    }));
+
+    StartClient(*client, *server);
+
+    server->SendCheckNodeConfig("{\"version\":\"2.0.0\"}", "2.0.0");
+
+    EXPECT_TRUE(server->WaitNodeConfigStatus());
+
+    ASSERT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(SMClientTest, ProcessSetNodeConfig)
+{
+    SetDefaultExpectations();
+
+    auto server = std::make_unique<SMServiceStub>(cLocalURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client);
+
+    EXPECT_CALL(mJSONProvider, NodeConfigFromJSON(_, _)).WillOnce(Invoke([](const String& json, NodeConfig&) {
+        EXPECT_EQ(json, "{\"version\":\"3.0.0\"}");
+
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(mNodeConfigHandler, GetNodeConfigStatus(_)).WillOnce(Invoke([](NodeConfigStatus& status) {
+        status.mState   = UnitConfigStateEnum::eInstalled;
+        status.mVersion = "2.0.0";
+
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(mNodeConfigHandler, UpdateNodeConfig(_)).WillOnce(Invoke([](const NodeConfig& config) {
+        EXPECT_EQ(config.mVersion, "3.0.0");
+
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(mNodeConfigHandler, CheckNodeConfig(_)).Times(0);
+    EXPECT_CALL(*server, OnNodeConfigStatus(_)).WillOnce(Invoke([](const smproto::NodeConfigStatus& status) {
+        EXPECT_EQ(status.state(), "installed");
+        EXPECT_EQ(status.version(), "3.0.0");
+        EXPECT_EQ(status.error().aos_code(), static_cast<int32_t>(ErrorEnum::eNone));
+    }));
+
+    StartClient(*client, *server);
+
+    server->SendSetNodeConfig("{\"version\":\"3.0.0\"}", "3.0.0");
+
+    EXPECT_TRUE(server->WaitNodeConfigStatus());
+
+    ASSERT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(SMClientTest, ProcessInstanceLogRequests)
+{
+    SetDefaultExpectations();
+
+    auto server = std::make_unique<SMServiceStub>(cLocalURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client);
+
+    std::promise<void> instanceLogRequested;
+    std::promise<void> crashLogRequested;
+
+    EXPECT_CALL(mLogProvider, GetInstanceLog(_)).WillOnce(Invoke([&](const RequestLog& request) {
+        EXPECT_EQ(request.mCorrelationID, "instance-log");
+        EXPECT_EQ(request.mLogType, LogTypeEnum::eInstanceLog);
+        EXPECT_TRUE(request.mFilter.mItemID.HasValue());
+        EXPECT_EQ(request.mFilter.mItemID.GetValue(), "service1");
+
+        instanceLogRequested.set_value();
+
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(mLogProvider, GetInstanceCrashLog(_)).WillOnce(Invoke([&](const RequestLog& request) {
+        EXPECT_EQ(request.mCorrelationID, "crash-log");
+        EXPECT_EQ(request.mLogType, LogTypeEnum::eCrashLog);
+        EXPECT_TRUE(request.mFilter.mItemID.HasValue());
+        EXPECT_EQ(request.mFilter.mItemID.GetValue(), "service2");
+
+        crashLogRequested.set_value();
+
+        return ErrorEnum::eNone;
+    }));
+
+    StartClient(*client, *server);
+
+    server->SendInstanceLogRequest("instance-log", "service1");
+    server->SendInstanceCrashLogRequest("crash-log", "service2");
+
+    EXPECT_EQ(instanceLogRequested.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_EQ(crashLogRequested.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    ASSERT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(SMClientTest, IncomingMessageErrorsKeepConnection)
+{
+    SetDefaultExpectations();
+
+    auto server = std::make_unique<SMServiceStub>(cLocalURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client);
+
+    const auto tooLongID = std::string(cIDLen + 1, 'a');
+
+    // Messages are processed in order: get node config status, check node config (JSON error), check node config
+    // (status error), set node config (JSON error), set node config (status error) and the final get node config
+    // status, which is answered.
+    EXPECT_CALL(mNodeConfigHandler, GetNodeConfigStatus(_))
+        .WillOnce(Return(ErrorEnum::eFailed))
+        .WillOnce(Return(ErrorEnum::eFailed))
+        .WillOnce(Return(ErrorEnum::eFailed))
+        .WillOnce(Invoke([](NodeConfigStatus& status) {
+            status.mState   = UnitConfigStateEnum::eInstalled;
+            status.mVersion = "final";
+
+            return ErrorEnum::eNone;
+        }));
+    EXPECT_CALL(mJSONProvider, NodeConfigFromJSON(_, _))
+        .WillOnce(Return(ErrorEnum::eInvalidArgument))
+        .WillOnce(Return(ErrorEnum::eNone))
+        .WillOnce(Return(ErrorEnum::eInvalidArgument))
+        .WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mNodeConfigHandler, CheckNodeConfig(_)).Times(0);
+    EXPECT_CALL(mNodeConfigHandler, UpdateNodeConfig(_)).Times(0);
+
+    // Only the second run instances request reaches the launcher, the first one can't be converted.
+    EXPECT_CALL(mLauncher, RunInstances(_, _)).WillOnce(Return(ErrorEnum::eFailed));
+
+    // Log requests with too long correlation ID can't be converted.
+    EXPECT_CALL(mLogProvider, GetSystemLog(_)).WillOnce(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(mLogProvider, GetInstanceLog(_)).WillOnce(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(mLogProvider, GetInstanceCrashLog(_)).WillOnce(Return(ErrorEnum::eFailed));
+
+    EXPECT_CALL(mMonitoring, GetAverageMonitoringData(_)).WillOnce(Return(ErrorEnum::eFailed));
+
+    EXPECT_CALL(*server, OnRunInstancesResponse(_)).Times(0);
+    EXPECT_CALL(*server, OnAverageMonitoring(_)).Times(0);
+    EXPECT_CALL(*server, OnNodeConfigStatus(_)).WillOnce(Invoke([](const smproto::NodeConfigStatus& status) {
+        EXPECT_EQ(status.version(), "final");
+    }));
+
+    StartClient(*client, *server);
+
+    server->SendGetNodeConfigStatus();
+    server->SendCheckNodeConfig("invalid", "1.0.0");
+    server->SendCheckNodeConfig("{}", "1.0.0");
+    server->SendSetNodeConfig("invalid", "1.0.0");
+    server->SendSetNodeConfig("{}", "1.0.0");
+
+    smproto::RunInstancesRequest invalidRequest;
+
+    invalidRequest.add_instances()->set_runtime_id(tooLongID);
+
+    server->SendRunInstancesRequest(invalidRequest);
+
+    smproto::RunInstancesRequest validRequest;
+
+    validRequest.add_instances()->set_runtime_id("runtime1");
+
+    server->SendRunInstancesRequest(validRequest);
+
+    server->SendSystemLogRequest(tooLongID);
+    server->SendSystemLogRequest("system-log");
+    server->SendInstanceLogRequest(tooLongID, "service1");
+    server->SendInstanceLogRequest("instance-log", "service1");
+    server->SendInstanceCrashLogRequest(tooLongID, "service1");
+    server->SendInstanceCrashLogRequest("crash-log", "service1");
+    server->SendGetAverageMonitoring();
+    server->SendEmptyMessage();
+    server->SendGetNodeConfigStatus();
+
+    EXPECT_TRUE(server->WaitNodeConfigStatus());
+
+    ASSERT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(SMClientTest, ConnectionStatusNotifiesListeners)
+{
+    SetDefaultExpectations();
+
+    auto server = std::make_unique<SMServiceStub>(cLocalURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client);
+
+    StrictMock<cloudconnection::ConnectionSubscriberMock> listener;
+
+    ASSERT_TRUE(client->SubscribeListener(listener).IsNone());
+    EXPECT_TRUE(client->SubscribeListener(listener).Is(ErrorEnum::eAlreadyExist));
+
+    std::promise<void> connected;
+    std::promise<void> disconnected;
+
+    EXPECT_CALL(listener, OnConnect()).WillOnce(Invoke([&connected]() { connected.set_value(); }));
+    EXPECT_CALL(listener, OnDisconnect()).WillOnce(Invoke([&disconnected]() { disconnected.set_value(); }));
+    EXPECT_CALL(mNodeConfigHandler, GetNodeConfigStatus(_)).WillOnce(Return(ErrorEnum::eNone));
+
+    StartClient(*client, *server);
+
+    server->SendConnectionStatus(smproto::ConnectionEnum::CONNECTED);
+
+    ASSERT_EQ(connected.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_TRUE(client->IsConnected());
+
+    // The same status doesn't notify listeners again.
+    server->SendConnectionStatus(smproto::ConnectionEnum::CONNECTED);
+    server->SendConnectionStatus(smproto::ConnectionEnum::DISCONNECTED);
+
+    ASSERT_EQ(disconnected.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_FALSE(client->IsConnected());
+
+    ASSERT_TRUE(client->UnsubscribeListener(listener).IsNone());
+    EXPECT_TRUE(client->UnsubscribeListener(listener).Is(ErrorEnum::eNotFound));
+
+    // Unsubscribed listener isn't notified. The node config status response confirms the status is processed.
+    server->SendConnectionStatus(smproto::ConnectionEnum::CONNECTED);
+    server->SendGetNodeConfigStatus();
+
+    EXPECT_TRUE(server->WaitNodeConfigStatus());
+    EXPECT_TRUE(client->IsConnected());
+
+    ASSERT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(SMClientTest, ConnectListenerSubscription)
+{
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client);
+
+    struct ConnectListener : public sm::smclient::ConnectListenerItf {
+        void OnConnect() override { }
+    };
+
+    ConnectListener listener;
+
+    EXPECT_TRUE(client->SubscribeListener(listener).IsNone());
+    EXPECT_TRUE(client->SubscribeListener(listener).Is(ErrorEnum::eAlreadyExist));
+    EXPECT_TRUE(client->UnsubscribeListener(listener).IsNone());
+    // Unsubscribing not subscribed listener is not an error.
+    EXPECT_TRUE(client->UnsubscribeListener(listener).IsNone());
+    EXPECT_TRUE(client->SubscribeListener(listener).IsNone());
+}
+
+/***********************************************************************************************************************
+ * Tests - outgoing messages and requests
+ **********************************************************************************************************************/
+
+TEST_F(SMClientTest, SendLog)
+{
+    SetDefaultExpectations();
+
+    auto server = std::make_unique<SMServiceStub>(cLocalURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client);
+
+    EXPECT_CALL(*server, OnLogData(_)).WillOnce(Invoke([](const smproto::LogData& log) {
+        EXPECT_EQ(log.correlation_id(), "log-id");
+        EXPECT_EQ(log.part_count(), 2);
+        EXPECT_EQ(log.part(), 1);
+        EXPECT_EQ(log.data(), "log content");
+        EXPECT_EQ(log.status(), "ok");
+    }));
+
+    StartClient(*client, *server);
+
+    PushLog log;
+
+    log.mCorrelationID = "log-id";
+    log.mNodeID        = "test-node";
+    log.mPartsCount    = 2;
+    log.mPart          = 1;
+    log.mContent       = "log content";
+    log.mStatus        = LogStatusEnum::eOK;
+
+    auto err = client->SendLog(log);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_TRUE(server->WaitLogData());
+
+    ASSERT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(SMClientTest, RequestsReturnServerErrors)
+{
+    SetDefaultExpectations();
+
+    auto server = std::make_unique<SMServiceStub>(cLocalURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client);
+
+    const auto setError = [](::common::v2::ErrorInfo& error, ErrorEnum code) {
+        error.set_aos_code(static_cast<int32_t>(code));
+        error.set_message("server error");
+    };
+
+    EXPECT_CALL(*server, OnGetNodeNetworkParams(_, _))
+        .WillOnce(Invoke([&](const smproto::GetNodeNetworkParamsRequest*, smproto::GetNodeNetworkParamsResponse* rsp) {
+            setError(*rsp->mutable_error(), ErrorEnum::eNotFound);
+
+            return grpc::Status::OK;
+        }));
+    EXPECT_CALL(*server, OnAllocateInstanceNetwork(_, _))
+        .WillOnce(
+            Invoke([&](const smproto::AllocateInstanceNetworkRequest*, smproto::AllocateInstanceNetworkResponse* rsp) {
+                setError(*rsp->mutable_error(), ErrorEnum::eNoMemory);
+
+                return grpc::Status::OK;
+            }))
+        .WillOnce(Invoke(
+            [](const smproto::AllocateInstanceNetworkRequest* request, smproto::AllocateInstanceNetworkResponse* rsp) {
+                EXPECT_THAT(request->service_data().hosts(), ElementsAre("host1"));
+                EXPECT_THAT(request->service_data().allowed_connections(), ElementsAre("service2/8080/tcp"));
+                EXPECT_THAT(request->service_data().exposed_ports(), ElementsAre("9000/udp"));
+
+                // More DNS servers than the client can hold.
+                for (size_t i = 0; i <= cMaxNumDNSServers; i++) {
+                    rsp->add_dns_servers("8.8.8." + std::to_string(i));
+                }
+
+                return grpc::Status::OK;
+            }));
+    EXPECT_CALL(*server, OnReleaseInstanceNetwork(_, _))
+        .WillOnce(
+            Invoke([&](const smproto::ReleaseInstanceNetworkRequest*, smproto::ReleaseInstanceNetworkResponse* rsp) {
+                setError(*rsp->mutable_error(), ErrorEnum::eNotFound);
+
+                return grpc::Status::OK;
+            }));
+    EXPECT_CALL(*server, OnReleaseNodeNetwork(_, _))
+        .WillOnce(Invoke([&](const smproto::ReleaseNodeNetworkRequest*, smproto::ReleaseNodeNetworkResponse* rsp) {
+            setError(*rsp->mutable_error(), ErrorEnum::eNotFound);
+
+            return grpc::Status::OK;
+        }));
+    EXPECT_CALL(*server, OnSyncNetworkState(_, _))
+        .WillOnce(Invoke([&](const smproto::SyncNetworkStateRequest*, smproto::SyncNetworkStateResponse* rsp) {
+            setError(*rsp->mutable_error(), ErrorEnum::eFailed);
+
+            return grpc::Status::OK;
+        }));
+
+    StartClient(*client, *server);
+
+    InstanceIdent             instance {"service1", "1.0.0", "subject1", 0, UpdateItemTypeEnum::eService};
+    UpdateItemNetworkParams   serviceData;
+    InstanceNetworkAllocation allocation;
+    NetworkParams             networkParams;
+
+    ASSERT_TRUE(serviceData.mHosts.PushBack("host1").IsNone());
+    ASSERT_TRUE(serviceData.mAllowedConnections.PushBack("service2/8080/tcp").IsNone());
+    ASSERT_TRUE(serviceData.mExposedPorts.PushBack("9000/udp").IsNone());
+
+    auto err = client->GetNodeNetworkParams("network1", "node1", networkParams);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+
+    err = client->AllocateInstanceNetwork(instance, "network1", "node1", serviceData, allocation);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << tests::utils::ErrorToStr(err);
+
+    err = client->AllocateInstanceNetwork(instance, "network1", "node1", serviceData, allocation);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << tests::utils::ErrorToStr(err);
+
+    err = client->ReleaseInstanceNetwork(instance, "node1");
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+
+    err = client->ReleaseNodeNetwork("network1", "node1");
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+
+    StaticArray<InstanceNetworkStateInfo, 1> networkStates;
+
+    err = client->SyncNetworkState("node1", networkStates);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    auto blobInfo = std::make_unique<BlobInfo>();
+
+    err = client->GetBlobInfo(SMServiceStub::cInvalidBlobDigest, *blobInfo);
+    EXPECT_FALSE(err.IsNone());
+
+    ASSERT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(SMClientTest, SubscribeInstanceNetworkUpdates_SkipsInvalidUpdates)
+{
+    SetDefaultExpectations();
+
+    auto server = std::make_unique<SMServiceStub>(cLocalURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client);
+
+    StartClient(*client, *server);
+
+    ASSERT_TRUE(server->WaitNetworkUpdateSubscribed());
+
+    // More firewall rules than the client can hold.
+    smproto::PendingFirewallUpdate invalidFirewallUpdate;
+
+    invalidFirewallUpdate.mutable_instance()->set_item_id("invalid");
+
+    for (size_t i = 0; i <= cMaxNumFirewallRules; i++) {
+        invalidFirewallUpdate.add_firewall_rules()->set_dst_port(std::to_string(8000 + i));
+    }
+
+    // More network IDs than the client can hold.
+    smproto::UnitNetworksUpdate invalidNetworksUpdate;
+
+    for (size_t i = 0; i <= cMaxNumOwners; i++) {
+        invalidNetworksUpdate.add_network_ids("network" + std::to_string(i));
+    }
+
+    smproto::PendingFirewallUpdate validFirewallUpdate;
+
+    validFirewallUpdate.mutable_instance()->set_item_id("valid");
+
+    std::promise<void> handlerCalled;
+
+    EXPECT_CALL(mPendingUpdateHandler, OnUnitNetworksUpdate(_, _)).Times(0);
+    EXPECT_CALL(mPendingUpdateHandler, OnPendingFirewallUpdate(_, _))
+        .WillOnce(Invoke([&](const String& nodeID, const aos::networkmanager::PendingFirewallUpdate& update) {
+            EXPECT_EQ(nodeID, "test-node");
+            EXPECT_EQ(update.mInstanceIdent.mItemID, "valid");
+            handlerCalled.set_value();
+        }));
+
+    server->SendPendingFirewallUpdate(invalidFirewallUpdate);
+    server->SendUnitNetworksUpdate(invalidNetworksUpdate);
+    server->SendPendingFirewallUpdate(validFirewallUpdate);
+
+    ASSERT_EQ(handlerCalled.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    ASSERT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(SMClientTest, ResponseWriteFailsWhenConnectionIsDropped)
+{
+    SetDefaultExpectations();
+
+    auto server = std::make_unique<SMServiceStub>(cLocalURL);
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client, GetLocalConfig(cLocalURL, 10 * Time::cMilliseconds));
+
+    // Each handler drops the connection (certificate change cancels the stream) before the response is written, so
+    // the response is lost and the client reconnects.
+    const auto dropConnection = [&client]() { client->OnCertKeyChanged(CertInfo {}); };
+
+    EXPECT_CALL(mNodeConfigHandler, GetNodeConfigStatus(_)).WillRepeatedly(Invoke([&](NodeConfigStatus&) {
+        dropConnection();
+
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(mJSONProvider, NodeConfigFromJSON(_, _)).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mNodeConfigHandler, CheckNodeConfig(_)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mNodeConfigHandler, UpdateNodeConfig(_)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mLauncher, RunInstances(_, _)).WillOnce(Invoke([&](const Array<InstanceInfo>&, Array<InstanceStatus>&) {
+        dropConnection();
+
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(mMonitoring, GetAverageMonitoringData(_)).WillOnce(Invoke([&](aos::monitoring::NodeMonitoringData&) {
+        dropConnection();
+
+        return ErrorEnum::eNone;
+    }));
+
+    EXPECT_CALL(*server, OnNodeConfigStatus(_)).Times(0);
+    EXPECT_CALL(*server, OnRunInstancesResponse(_)).Times(0);
+    EXPECT_CALL(*server, OnAverageMonitoring(_)).Times(0);
+
+    StartClient(*client, *server);
+
+    const std::vector<std::function<void()>> requests = {
+        [&server]() { server->SendGetNodeConfigStatus(); },
+        [&server]() { server->SendCheckNodeConfig("{}", "1.0.0"); },
+        [&server]() { server->SendSetNodeConfig("{}", "1.0.0"); },
+        [&server]() { server->SendRunInstancesRequest(smproto::RunInstancesRequest {}); },
+        [&server]() { server->SendGetAverageMonitoring(); },
+    };
+
+    for (const auto& sendRequest : requests) {
+        sendRequest();
+
+        // Reconnection confirms the request is processed.
+        ASSERT_TRUE(server->WaitRegistered());
+        ASSERT_TRUE(server->WaitSMInfo());
+        ASSERT_TRUE(server->WaitNodeInstancesStatus());
+    }
+
+    ASSERT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(SMClientTest, StopBeforeConnectionIsEstablished)
+{
+    SetDefaultExpectations();
+
+    auto client = std::make_unique<sm::smclient::SMClient>();
+
+    InitClient(*client);
+
+    std::promise<void> registrationFailed;
+
+    // Start gets credentials, all registration attempts fail, so the client never gets network stub.
+    EXPECT_CALL(mTLSCredentials, GetTLSClientCredentials())
+        .WillOnce(Return(InsecureCredentials()))
+        .WillOnce(Invoke([&registrationFailed]() {
+            registrationFailed.set_value();
+
+            return RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {nullptr, ErrorEnum::eFailed};
+        }))
+        .WillRepeatedly(Return(RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {nullptr, ErrorEnum::eFailed}));
+    EXPECT_CALL(mRuntimeInfoProvider, GetRuntimesInfos(_)).Times(0);
+
+    ASSERT_TRUE(client->Start().IsNone());
+
+    ASSERT_EQ(registrationFailed.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    EXPECT_FALSE(client->IsConnected());
+
+    // Stop wakes up both the connection and the network update threads.
+    ASSERT_TRUE(client->Stop().IsNone());
 }

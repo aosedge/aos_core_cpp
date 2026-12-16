@@ -16,7 +16,9 @@ set(SOURCES smclient.cpp)
 # Libraries
 # ######################################################################################################################
 
-set(LIBRARIES aos::sm::smclient aos::common::tests::mocks aos::common::tests::utils GTest::gmock_main)
+set(LIBRARIES aos::sm::smclient aos::common::tests::mocks aos::common::tests::utils aos::core::common::tests::utils
+              GTest::gmock_main
+)
 
 # ######################################################################################################################
 # Target

@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <filesystem>
+
 #include <gtest/gtest.h>
 
 #include <core/common/tests/mocks/currentnodeinfoprovidermock.hpp>
@@ -37,6 +39,8 @@ namespace {
  * Consts
  **********************************************************************************************************************/
 
+constexpr auto cTestDirRoot = "/tmp/aos_test/sm_launcher";
+
 /***********************************************************************************************************************
  * Static
  **********************************************************************************************************************/
@@ -62,9 +66,9 @@ class RuntimesTest : public Test {
 protected:
     static void SetUpTestSuite() { tests::utils::InitLog(); }
 
-    void SetUp() override { }
+    void SetUp() override { std::filesystem::remove_all(cTestDirRoot); }
 
-    void TearDown() override { }
+    void TearDown() override { std::filesystem::remove_all(cTestDirRoot); }
 
     NiceMock<iamclient::CurrentNodeInfoProviderMock>     mCurrentNodeInfoProviderMock;
     NiceMock<common::imagemanager::ItemInfoProviderMock> mItemInfoProviderMock;
@@ -142,6 +146,113 @@ TEST_F(RuntimesTest, InitRuntimes)
 
         EXPECT_EQ(runtimeInfo->mRuntimeID, common::utils::NameUUID(it->mType + "-" + nodeInfo->mNodeID.CStr()).c_str());
     }
+
+    EXPECT_NE(runtimes.GetContainerRuntime(), nullptr);
+}
+
+TEST_F(RuntimesTest, InitFailsOnUnsupportedRuntime)
+{
+    Runtimes runtimes;
+    Config   config;
+
+    config.mRuntimes.emplace_back(
+        RuntimeConfig {"unknown", "unknown", false, cTestDirRoot, Poco::makeShared<Poco::JSON::Object>()});
+
+    auto err = runtimes.Init(config, mCurrentNodeInfoProviderMock, mItemInfoProviderMock, mNetworkManagerMock,
+        mPermHandlerMock, mResourceInfoProviderMock, mOCISpecMock, mInstanceStatusReceiverMock, mSystemdConnMock,
+        mInstanceIDProviderMock, mRuntimeStorageMock, mFileInfoProviderMock);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotSupported)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(RuntimesTest, InitFailsOnRuntimeInitError)
+{
+    auto initRuntime = [this](const RuntimeConfig& runtimeConfig) {
+        Runtimes runtimes;
+        Config   config;
+
+        config.mRuntimes.push_back(runtimeConfig);
+
+        return runtimes.Init(config, mCurrentNodeInfoProviderMock, mItemInfoProviderMock, mNetworkManagerMock,
+            mPermHandlerMock, mResourceInfoProviderMock, mOCISpecMock, mInstanceStatusReceiverMock, mSystemdConnMock,
+            mInstanceIDProviderMock, mRuntimeStorageMock, mFileInfoProviderMock);
+    };
+
+    EXPECT_CALL(mCurrentNodeInfoProviderMock, GetCurrentNodeInfo(_)).WillRepeatedly(Return(ErrorEnum::eNotFound));
+
+    auto err = initRuntime(
+        RuntimeConfig {cRuntimeContainer, "crun", false, cTestDirRoot, Poco::makeShared<Poco::JSON::Object>()});
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+
+    auto bootConfig = Poco::makeShared<Poco::JSON::Object>();
+
+    bootConfig->set("detectMode", "invalid-mode");
+
+    err = initRuntime(RuntimeConfig {cRuntimeBoot, "aos-vm-boot", true, cTestDirRoot, bootConfig});
+    EXPECT_FALSE(err.IsNone());
+
+    // Working dir can't be created under a regular file.
+    auto rootfsConfig = Poco::makeShared<Poco::JSON::Object>();
+
+    rootfsConfig->set("workingDir", "/dev/null/rootfs");
+
+    err = initRuntime(RuntimeConfig {cRuntimeRootfs, "aos-vm-rootfs", true, cTestDirRoot, rootfsConfig});
+    EXPECT_FALSE(err.IsNone());
+}
+
+TEST_F(RuntimesTest, GetRuntimesFailsOnSmallArray)
+{
+    Runtimes runtimes;
+    Config   config;
+
+    config.mRuntimes.emplace_back(
+        RuntimeConfig {cRuntimeContainer, "crun", false, cTestDirRoot, Poco::makeShared<Poco::JSON::Object>()});
+    config.mRuntimes.emplace_back(
+        RuntimeConfig {cRuntimeContainer, "runc", false, cTestDirRoot, Poco::makeShared<Poco::JSON::Object>()});
+
+    auto nodeInfo = std::make_unique<NodeInfo>();
+
+    CreateNodeInfo(*nodeInfo);
+
+    EXPECT_CALL(mCurrentNodeInfoProviderMock, GetCurrentNodeInfo(_))
+        .WillRepeatedly(DoAll(SetArgReferee<0>(*nodeInfo), Return(ErrorEnum::eNone)));
+
+    auto err = runtimes.Init(config, mCurrentNodeInfoProviderMock, mItemInfoProviderMock, mNetworkManagerMock,
+        mPermHandlerMock, mResourceInfoProviderMock, mOCISpecMock, mInstanceStatusReceiverMock, mSystemdConnMock,
+        mInstanceIDProviderMock, mRuntimeStorageMock, mFileInfoProviderMock);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    auto runtimesArray = std::make_unique<StaticArray<RuntimeItf*, 1>>();
+
+    err = runtimes.GetRuntimes(*runtimesArray);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(runtimesArray->Size(), 1);
+}
+
+TEST_F(RuntimesTest, GetContainerRuntimeWithoutContainerRuntime)
+{
+    Runtimes runtimes;
+
+    EXPECT_EQ(runtimes.GetContainerRuntime(), nullptr);
+
+    Config config;
+
+    config.mRuntimes.emplace_back(
+        RuntimeConfig {cRuntimeRootfs, "aos-vm-rootfs", true, cTestDirRoot, Poco::makeShared<Poco::JSON::Object>()});
+
+    auto nodeInfo = std::make_unique<NodeInfo>();
+
+    CreateNodeInfo(*nodeInfo);
+
+    EXPECT_CALL(mCurrentNodeInfoProviderMock, GetCurrentNodeInfo(_))
+        .WillRepeatedly(DoAll(SetArgReferee<0>(*nodeInfo), Return(ErrorEnum::eNone)));
+
+    auto err = runtimes.Init(config, mCurrentNodeInfoProviderMock, mItemInfoProviderMock, mNetworkManagerMock,
+        mPermHandlerMock, mResourceInfoProviderMock, mOCISpecMock, mInstanceStatusReceiverMock, mSystemdConnMock,
+        mInstanceIDProviderMock, mRuntimeStorageMock, mFileInfoProviderMock);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(runtimes.GetContainerRuntime(), nullptr);
 }
 
 } // namespace aos::sm::launcher
