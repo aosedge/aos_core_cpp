@@ -147,7 +147,9 @@ if(WITH_COVERAGE)
     append_coverage_compiler_flags()
 
     set(COVERAGE_EXCLUDES "build/*" "src/*/*/tests/*" "/usr/*")
-    set(GCOVR_ADDITIONAL_ARGS --gcov-ignore-parse-errors negative_hits.warn --merge-mode-functions=merge-use-line-min)
+    set(GCOVR_ADDITIONAL_ARGS --gcov-ignore-parse-errors negative_hits.warn --merge-mode-functions=merge-use-line-min
+                              --exclude-throw-branches
+    )
 
     setup_target_for_coverage_lcov(
         NAME
