@@ -10,7 +10,16 @@ set(TARGET_NAME container_test)
 # Sources
 # ######################################################################################################################
 
-set(SOURCES config.cpp container.cpp crunrunner.cpp filesystem.cpp runner.cpp)
+set(SOURCES
+    config.cpp
+    container.cpp
+    crunrunner.cpp
+    filesystem.cpp
+    instance.cpp
+    monitoring.cpp
+    runner.cpp
+    runtimeconfig.cpp
+)
 
 # ######################################################################################################################
 # Libraries

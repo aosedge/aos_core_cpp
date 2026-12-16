@@ -5,6 +5,7 @@
  */
 
 #include <future>
+#include <stdexcept>
 
 #include <gtest/gtest.h>
 
@@ -176,6 +177,17 @@ std::vector<PartitionInfo> CreatePartitionsInfos(const InstanceInfo& instanceInf
     }
 
     return partitions;
+}
+
+InstanceInfo CreateInstanceInfo()
+{
+    InstanceInfo instance;
+
+    instance.mItemID    = "item0";
+    instance.mSubjectID = "subject0";
+    instance.mInstance  = 0;
+
+    return instance;
 }
 
 } // namespace
@@ -1162,6 +1174,323 @@ TEST_F(ContainerRuntimeTest, GetInstanceMonitoringData)
 
     err = mRuntime.StopInstance(static_cast<const InstanceIdent&>(instance), *status);
     ASSERT_TRUE(err.IsNone()) << "Failed to stop instance: " << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(ContainerRuntimeTest, InitFailsOnNodeInfoError)
+{
+    TestRuntime                                      runtime;
+    NiceMock<iamclient::CurrentNodeInfoProviderMock> nodeInfoProvider;
+
+    EXPECT_CALL(nodeInfoProvider, GetCurrentNodeInfo(_)).WillOnce(Return(ErrorEnum::eNotFound));
+    EXPECT_CALL(*runtime.mRunner, Init).Times(0);
+
+    auto err = runtime.Init(RuntimeConfig {"container", "runc", false, "/var/aos/workdir", nullptr}, nodeInfoProvider,
+        mItemInfoProviderMock, mNetworkManagerMock, mPermHandlerMock, mResourceInfoProviderMock, mOCISpecMock,
+        mInstanceStatusReceiverMock, mInstanceIDProviderMock, mSystemdConnMock);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(ContainerRuntimeTest, InitFailsOnNodeWithoutCPUs)
+{
+    TestRuntime                                      runtime;
+    NiceMock<iamclient::CurrentNodeInfoProviderMock> nodeInfoProvider;
+    NodeInfo                                         nodeInfo;
+
+    nodeInfo.mNodeID = "node0";
+
+    EXPECT_CALL(nodeInfoProvider, GetCurrentNodeInfo(_))
+        .WillOnce(DoAll(SetArgReferee<0>(nodeInfo), Return(ErrorEnum::eNone)));
+    EXPECT_CALL(*runtime.mRunner, Init).Times(0);
+
+    auto err = runtime.Init(RuntimeConfig {"container", "runc", false, "/var/aos/workdir", nullptr}, nodeInfoProvider,
+        mItemInfoProviderMock, mNetworkManagerMock, mPermHandlerMock, mResourceInfoProviderMock, mOCISpecMock,
+        mInstanceStatusReceiverMock, mInstanceIDProviderMock, mSystemdConnMock);
+    EXPECT_TRUE(err.Is(ErrorEnum::eInvalidArgument)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(ContainerRuntimeTest, InitFailsOnComponentErrors)
+{
+    auto initRuntime = [this](TestRuntime& runtime) {
+        return runtime.Init(RuntimeConfig {"container", "runc", false, "/var/aos/workdir", nullptr},
+            mCurrentNodeInfoProviderMock, mItemInfoProviderMock, mNetworkManagerMock, mPermHandlerMock,
+            mResourceInfoProviderMock, mOCISpecMock, mInstanceStatusReceiverMock, mInstanceIDProviderMock,
+            mSystemdConnMock);
+    };
+
+    {
+        TestRuntime runtime;
+
+        EXPECT_CALL(*runtime.mRunner, Init).WillOnce(Return(ErrorEnum::eFailed));
+        EXPECT_CALL(*runtime.mMonitoring, Init).Times(0);
+
+        auto err = initRuntime(runtime);
+        EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+    }
+
+    {
+        TestRuntime runtime;
+
+        EXPECT_CALL(*runtime.mMonitoring, Init).WillOnce(Return(ErrorEnum::eRuntime));
+        EXPECT_CALL(*runtime.mFileSystem, CreateHostFSWhiteouts).Times(0);
+
+        auto err = initRuntime(runtime);
+        EXPECT_TRUE(err.Is(ErrorEnum::eRuntime)) << tests::utils::ErrorToStr(err);
+    }
+
+    {
+        TestRuntime runtime;
+
+        EXPECT_CALL(*runtime.mFileSystem, CreateHostFSWhiteouts("/var/aos/workdir/whiteouts", _))
+            .WillOnce(Return(ErrorEnum::eNoMemory));
+
+        auto err = initRuntime(runtime);
+        EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << tests::utils::ErrorToStr(err);
+    }
+
+    {
+        TestRuntime runtime;
+
+        EXPECT_CALL(*runtime.mRunner, Init).WillOnce(Throw(std::runtime_error("runner init exception")));
+
+        auto err = initRuntime(runtime);
+        EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+    }
+}
+
+TEST_F(ContainerRuntimeTest, StartStopFailOnComponentErrors)
+{
+    TestRuntime runtime;
+
+    auto err = runtime.Init(RuntimeConfig {"container", "runc", false, "/var/aos/workdir", nullptr},
+        mCurrentNodeInfoProviderMock, mItemInfoProviderMock, mNetworkManagerMock, mPermHandlerMock,
+        mResourceInfoProviderMock, mOCISpecMock, mInstanceStatusReceiverMock, mInstanceIDProviderMock,
+        mSystemdConnMock);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_CALL(*runtime.mRunner, Start).WillOnce(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(*runtime.mFileSystem, MakeDirAll).Times(0);
+
+    err = runtime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_CALL(*runtime.mRunner, Start).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*runtime.mFileSystem, MakeDirAll("/run/aos/runtime")).WillOnce(Return(ErrorEnum::eRuntime));
+
+    err = runtime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eRuntime)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_CALL(*runtime.mRunner, Start).WillOnce(Throw(std::runtime_error("runner start exception")));
+
+    err = runtime.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_CALL(*runtime.mRunner, Stop).WillOnce(Return(ErrorEnum::eWrongState));
+
+    err = runtime.Stop();
+    EXPECT_TRUE(err.Is(ErrorEnum::eWrongState)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_CALL(*runtime.mRunner, Stop).WillOnce(Throw(std::runtime_error("runner stop exception")));
+
+    err = runtime.Stop();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(ContainerRuntimeTest, InitInstancesStopsInstancesOnErrors)
+{
+    auto instance = CreateInstanceInfo();
+
+    EXPECT_CALL(*mRuntime.mFileSystem, ListDir(_))
+        .WillOnce(Return(RetWithError<std::vector<std::string>> {std::vector<std::string> {"instance0"}}));
+
+    // Instance ID can't be calculated: the found instance is not managed and has to be stopped.
+    EXPECT_CALL(mInstanceIDProviderMock, GetInstanceID(_, _)).WillRepeatedly(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(*mRuntime.mRunner, GetInstanceStatus(_)).Times(0);
+
+    // Stop error doesn't break the initialization.
+    EXPECT_CALL(*mRuntime.mRunner, StopInstance("instance0")).WillOnce(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(*mRuntime.mFileSystem, RemoveAll(_)).WillOnce(Return(ErrorEnum::eNone));
+
+    auto err = mRuntime.InitInstances(Array<InstanceInfo>(&instance, 1));
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    std::vector<std::string> instanceIDs;
+
+    err = mRuntime.GetInstanceIDs(LogFilter(), instanceIDs);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_TRUE(instanceIDs.empty());
+}
+
+TEST_F(ContainerRuntimeTest, StartInstanceRestartsFailedInstance)
+{
+    auto instance   = CreateInstanceInfo();
+    auto instanceID = CreateInstanceID(static_cast<const InstanceIdent&>(instance));
+    auto status     = std::make_unique<InstanceStatus>();
+
+    EXPECT_CALL(*mRuntime.mRunner, StartInstance(instanceID, _))
+        .WillOnce(Return(RunStatus {instanceID, InstanceStateEnum::eFailed, ErrorEnum::eFailed}));
+
+    auto err = mRuntime.StartInstance(instance, *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+    EXPECT_TRUE(status->mError.Is(ErrorEnum::eFailed));
+
+    // Failed instance is stopped before it is started again, a stop error is only logged.
+
+    std::vector<InstanceStateEnum> receivedStates;
+
+    EXPECT_CALL(mInstanceStatusReceiverMock, OnInstancesStatusesReceived(_))
+        .WillRepeatedly(Invoke([&receivedStates](const Array<InstanceStatus>& statuses) {
+            for (const auto& instanceStatus : statuses) {
+                receivedStates.push_back(instanceStatus.mState.GetValue());
+            }
+
+            return ErrorEnum::eNone;
+        }));
+
+    {
+        InSequence seq;
+
+        EXPECT_CALL(*mRuntime.mRunner, StopInstance(instanceID)).WillOnce(Return(ErrorEnum::eFailed));
+        EXPECT_CALL(*mRuntime.mRunner, StartInstance(instanceID, _))
+            .WillOnce(Return(RunStatus {instanceID, InstanceStateEnum::eActive, ErrorEnum::eNone}));
+    }
+
+    err = mRuntime.StartInstance(instance, *status);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eActive);
+    EXPECT_THAT(receivedStates,
+        ElementsAre(InstanceStateEnum::eFailed, InstanceStateEnum::eActivating, InstanceStateEnum::eActive));
+}
+
+TEST_F(ContainerRuntimeTest, StartInstanceFailsOnInstanceIDError)
+{
+    auto instance = CreateInstanceInfo();
+    auto status   = std::make_unique<InstanceStatus>();
+
+    EXPECT_CALL(mInstanceIDProviderMock, GetInstanceID(_, _)).WillRepeatedly(Return(ErrorEnum::eNoMemory));
+    EXPECT_CALL(*mRuntime.mRunner, StartInstance).Times(0);
+
+    auto err = mRuntime.StartInstance(instance, *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(ContainerRuntimeTest, StopInstanceFails)
+{
+    auto instance   = CreateInstanceInfo();
+    auto instanceID = CreateInstanceID(static_cast<const InstanceIdent&>(instance));
+    auto status     = std::make_unique<InstanceStatus>();
+
+    EXPECT_CALL(*mRuntime.mRunner, StartInstance(instanceID, _))
+        .WillOnce(Return(RunStatus {instanceID, InstanceStateEnum::eActive, ErrorEnum::eNone}));
+
+    auto err = mRuntime.StartInstance(instance, *status);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_CALL(*mRuntime.mRunner, StopInstance(instanceID)).WillOnce(Return(ErrorEnum::eTimeout));
+
+    err = mRuntime.StopInstance(static_cast<const InstanceIdent&>(instance), *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eTimeout)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eFailed);
+    EXPECT_TRUE(status->mError.Is(ErrorEnum::eTimeout));
+
+    // The instance is removed even if stop failed.
+    err = mRuntime.StopInstance(static_cast<const InstanceIdent&>(instance), *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(ContainerRuntimeTest, StopInstanceHandlesException)
+{
+    auto instance   = CreateInstanceInfo();
+    auto instanceID = CreateInstanceID(static_cast<const InstanceIdent&>(instance));
+    auto status     = std::make_unique<InstanceStatus>();
+
+    EXPECT_CALL(*mRuntime.mRunner, StartInstance(instanceID, _))
+        .WillOnce(Return(RunStatus {instanceID, InstanceStateEnum::eActive, ErrorEnum::eNone}));
+
+    auto err = mRuntime.StartInstance(instance, *status);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_CALL(*mRuntime.mRunner, StopInstance(instanceID)).WillOnce(Throw(std::runtime_error("stop exception")));
+    EXPECT_CALL(mInstanceStatusReceiverMock, OnInstancesStatusesReceived(_)).Times(1);
+
+    err = mRuntime.StopInstance(static_cast<const InstanceIdent&>(instance), *status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(ContainerRuntimeTest, RebootIsNotSupported)
+{
+    auto err = mRuntime.Reboot();
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotSupported)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(ContainerRuntimeTest, GetInstanceMonitoringDataFails)
+{
+    auto instance       = CreateInstanceInfo();
+    auto instanceID     = CreateInstanceID(static_cast<const InstanceIdent&>(instance));
+    auto status         = std::make_unique<InstanceStatus>();
+    auto monitoringData = std::make_unique<monitoring::InstanceMonitoringData>();
+
+    auto err = mRuntime.GetInstanceMonitoringData(static_cast<const InstanceIdent&>(instance), *monitoringData);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+
+    EXPECT_CALL(*mRuntime.mRunner, StartInstance(instanceID, _))
+        .WillOnce(Return(RunStatus {instanceID, InstanceStateEnum::eActive, ErrorEnum::eNone}));
+
+    err = mRuntime.StartInstance(instance, *status);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_CALL(*mRuntime.mMonitoring, GetInstanceMonitoringData(instanceID, _)).WillOnce(Return(ErrorEnum::eFailed));
+
+    err = mRuntime.GetInstanceMonitoringData(static_cast<const InstanceIdent&>(instance), *monitoringData);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(ContainerRuntimeTest, UpdateRunStatusSendsOnlyChangedStatuses)
+{
+    auto instance   = CreateInstanceInfo();
+    auto instanceID = CreateInstanceID(static_cast<const InstanceIdent&>(instance));
+    auto status     = std::make_unique<InstanceStatus>();
+    auto runStatus  = RunStatus {instanceID, InstanceStateEnum::eActive, ErrorEnum::eNone};
+
+    EXPECT_CALL(*mRuntime.mRunner, StartInstance(instanceID, _)).WillOnce(Return(runStatus));
+
+    auto err = mRuntime.StartInstance(instance, *status);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    // Unknown instances and not changed statuses are not reported.
+    EXPECT_CALL(mInstanceStatusReceiverMock, OnInstancesStatusesReceived(_)).Times(0);
+
+    err = mRunStatusReceiver->UpdateRunStatus(
+        {RunStatus {"unknown", InstanceStateEnum::eFailed, ErrorEnum::eFailed}, runStatus});
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    // Status receiver error is returned.
+    EXPECT_CALL(mInstanceStatusReceiverMock, OnInstancesStatusesReceived(_)).WillOnce(Return(ErrorEnum::eFailed));
+
+    err = mRunStatusReceiver->UpdateRunStatus({RunStatus {instanceID, InstanceStateEnum::eFailed, ErrorEnum::eFailed}});
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(ContainerRuntimeTest, StartInstanceIgnoresStatusReceiverErrors)
+{
+    auto instance   = CreateInstanceInfo();
+    auto instanceID = CreateInstanceID(static_cast<const InstanceIdent&>(instance));
+    auto status     = std::make_unique<InstanceStatus>();
+
+    EXPECT_CALL(mInstanceStatusReceiverMock, OnInstancesStatusesReceived(_))
+        .Times(2)
+        .WillRepeatedly(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(*mRuntime.mRunner, StartInstance(instanceID, _))
+        .WillOnce(Return(RunStatus {instanceID, InstanceStateEnum::eActive, ErrorEnum::eNone}));
+
+    auto err = mRuntime.StartInstance(instance, *status);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(status->mState, InstanceStateEnum::eActive);
 }
 
 } // namespace aos::sm::launcher

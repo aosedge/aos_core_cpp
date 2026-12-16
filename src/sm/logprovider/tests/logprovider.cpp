@@ -331,4 +331,136 @@ TEST_F(LogProviderTest, EmptyInstanceIDs)
     // notification is instant, no need to wait.
 }
 
+TEST_F(LogProviderTest, InstanceLogsNotSupportedWithoutInstanceIDProvider)
+{
+    TestLogProvider logProvider;
+
+    ASSERT_TRUE(logProvider.Init(aos::logging::Config {200, 10}, nullptr, mLogSender).IsNone());
+
+    RequestLog request     = {};
+    request.mCorrelationID = "log0";
+
+    EXPECT_TRUE(logProvider.GetInstanceLog(request).Is(ErrorEnum::eNotSupported));
+    EXPECT_TRUE(logProvider.GetInstanceCrashLog(request).Is(ErrorEnum::eNotSupported));
+}
+
+TEST_F(LogProviderTest, GetSystemLogWithoutFromSkipsEntriesAfterTill)
+{
+    mLogProvider.mJournal.AddMessage("Hello World", "logger", "");
+
+    LogFilter logFilter;
+    logFilter.mTill.EmplaceValue(Time::Now().Add(-1 * Time::cHours));
+
+    RequestLog request     = {};
+    request.mCorrelationID = "log0";
+    request.mFilter        = logFilter;
+
+    EXPECT_CALL(mLogSender, SendLog(MatchEmptyPushLog("log0"))).WillOnce(Invoke(GetLogReceivedNotifier()));
+
+    EXPECT_TRUE(mLogProvider.GetSystemLog(request).IsNone());
+
+    WaitLogReceived();
+}
+
+TEST_F(LogProviderTest, GetCrashLogNotFound)
+{
+    auto from = Time::Now();
+
+    auto logFilter = CreateLogFilter("logservice0", "subject0", 0, from, from.Add(5 * Time::cSeconds));
+    auto unitName  = std::string("aos-service@logservice0.service");
+
+    mLogProvider.mJournal.AddMessage("Started", unitName, cAOSServiceSlicePrefix + unitName);
+    mLogProvider.mJournal.AddMessage("somelog1", unitName, cAOSServiceSlicePrefix + unitName);
+
+    RequestLog request     = {};
+    request.mCorrelationID = "log0";
+    request.mFilter        = logFilter;
+
+    std::vector<std::string> instanceIDs = {"logservice0"};
+    EXPECT_CALL(mInstanceIDProvider, GetInstanceIDs(_, _))
+        .WillOnce(DoAll(SetArgReferee<1>(instanceIDs), Return(ErrorEnum::eNone)));
+
+    EXPECT_CALL(mLogSender, SendLog(MatchAbsentPushLog("log0"))).WillOnce(Invoke(GetLogReceivedNotifier()));
+
+    EXPECT_TRUE(mLogProvider.GetInstanceCrashLog(request).IsNone());
+
+    WaitLogReceived();
+}
+
+TEST_F(LogProviderTest, GetCrashLogWithoutTillAndInstanceIDCgroup)
+{
+    auto from = Time::Now();
+
+    auto logFilter = CreateLogFilter("logservice0", "subject0", 0, from, from);
+
+    logFilter.mTill.Reset();
+
+    mLogProvider.mJournal.AddMessage("Started", "", std::string(cAOSServiceSlicePrefix) + "logservice0");
+    mLogProvider.mJournal.AddMessage("somelog1", "", std::string(cAOSServiceSlicePrefix) + "logservice0");
+    mLogProvider.mJournal.AddMessage("process exited", "", std::string(cAOSServiceSlicePrefix) + "logservice0");
+
+    RequestLog request     = {};
+    request.mCorrelationID = "log0";
+    request.mFilter        = logFilter;
+
+    std::vector<std::string> instanceIDs = {"logservice0"};
+    EXPECT_CALL(mInstanceIDProvider, GetInstanceIDs(_, _))
+        .WillOnce(DoAll(SetArgReferee<1>(instanceIDs), Return(ErrorEnum::eNone)));
+
+    EXPECT_CALL(mLogSender, SendLog(MatchPushLog("log0", 1U, 1U, "somelog1", LogStatusEnum::eOK)))
+        .WillOnce(Invoke(GetLogReceivedNotifier()));
+
+    EXPECT_TRUE(mLogProvider.GetInstanceCrashLog(request).IsNone());
+
+    WaitLogReceived();
+}
+
+TEST_F(LogProviderTest, SendLogFailuresAreTolerated)
+{
+    RequestLog request     = {};
+    request.mCorrelationID = "log0";
+
+    std::vector<std::string> emptyInstanceIDs = {};
+
+    EXPECT_CALL(mInstanceIDProvider, GetInstanceIDs(_, _))
+        .WillOnce(DoAll(SetArgReferee<1>(emptyInstanceIDs), Return(ErrorEnum::eNone)));
+    EXPECT_CALL(mLogSender, SendLog(MatchAbsentPushLog("log0"))).WillOnce(Return(ErrorEnum::eFailed));
+
+    EXPECT_TRUE(mLogProvider.GetInstanceLog(request).IsNone());
+
+    EXPECT_CALL(mInstanceIDProvider, GetInstanceIDs(_, _)).WillOnce(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(mLogSender, SendLog(Field(&PushLog::mStatus, LogStatusEnum::eError)))
+        .WillOnce(Return(ErrorEnum::eFailed));
+
+    EXPECT_FALSE(mLogProvider.GetInstanceLog(request).IsNone());
+}
+
+TEST_F(LogProviderTest, FailedLogSendingIsReportedAsError)
+{
+    auto from = Time::Now();
+
+    auto logFilter = CreateLogFilter("logservice0", "subject0", 0, from, from.Add(5 * Time::cSeconds));
+
+    mLogProvider.mJournal.AddMessage("This is log", "aos-service@logservice0.service", "");
+
+    RequestLog request     = {};
+    request.mCorrelationID = "log0";
+    request.mFilter        = logFilter;
+
+    std::vector<std::string> instanceIDs = {"logservice0"};
+    EXPECT_CALL(mInstanceIDProvider, GetInstanceIDs(_, _))
+        .WillOnce(DoAll(SetArgReferee<1>(instanceIDs), Return(ErrorEnum::eNone)));
+
+    EXPECT_CALL(mLogSender, SendLog(MatchPushLog("log0", 1U, 1U, "This is log", LogStatusEnum::eOK)))
+        .WillRepeatedly(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(mLogSender,
+        SendLog(
+            AllOf(Field(&PushLog::mStatus, LogStatusEnum::eError), Field(&PushLog::mCorrelationID, String("log0")))))
+        .WillOnce(Invoke(GetLogReceivedNotifier()));
+
+    EXPECT_TRUE(mLogProvider.GetInstanceLog(request).IsNone());
+
+    WaitLogReceived();
+}
+
 } // namespace aos::sm::logprovider
