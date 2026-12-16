@@ -191,4 +191,58 @@ TEST_F(CloudProtocolState, StateRequest)
     EXPECT_EQ(common::utils::Stringify(json), cExpectedJSON);
 }
 
+TEST_F(CloudProtocolState, FromJSONErrors)
+{
+    const std::string cLong(100000, 'x');
+
+    auto build = [](const std::string& corr, const std::string& version, const std::string& checksumKey,
+                     const std::string& checksum, const std::string& extraKey, const std::string& extraValue) {
+        return R"({"item":{"id":"item1"},"subject":{"id":"subject1"},"instance":"10","correlationId":")" + corr
+            + R"(","version":")" + version + R"(",")" + checksumKey + R"(":")" + checksum + R"(",")" + extraKey
+            + R"(":")" + extraValue + R"(","reason":"r"})";
+    };
+
+    const std::string cChecksum = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+    auto parseAcceptance = [](const std::string& body) {
+        auto [jsonVar, parseErr] = common::utils::ParseJson(body);
+        EXPECT_TRUE(parseErr.IsNone()) << body;
+
+        auto state = std::make_unique<StateAcceptance>();
+
+        return FromJSON(common::utils::CaseInsensitiveObjectWrapper(jsonVar), *state);
+    };
+
+    auto parseUpdate = [](const std::string& body) {
+        auto [jsonVar, parseErr] = common::utils::ParseJson(body);
+        EXPECT_TRUE(parseErr.IsNone()) << body;
+
+        auto state = std::make_unique<UpdateState>();
+
+        return FromJSON(common::utils::CaseInsensitiveObjectWrapper(jsonVar), *state);
+    };
+
+    // Valid baselines.
+    EXPECT_TRUE(parseAcceptance(build("c", "1.0.0", "checksum", cChecksum, "result", "accepted")).IsNone());
+    EXPECT_TRUE(parseUpdate(build("c", "1.0.0", "stateChecksum", cChecksum, "state", "state")).IsNone());
+
+    // StateAcceptance failures.
+    EXPECT_FALSE(parseAcceptance("{}").IsNone());
+    EXPECT_FALSE(parseAcceptance(build("c", cLong, "checksum", cChecksum, "result", "accepted")).IsNone());
+    EXPECT_FALSE(parseAcceptance(build(cLong, "1", "checksum", cChecksum, "result", "accepted")).IsNone());
+    EXPECT_FALSE(parseAcceptance(build("c", "1", "checksum", "zz", "result", "accepted")).IsNone());
+    EXPECT_FALSE(parseAcceptance(build("c", "1", "checksum", cChecksum, "result", "bad")).IsNone());
+    EXPECT_FALSE(
+        parseAcceptance(R"({"item":{"id":"i"},"subject":{"id":"s"},"instance":"1","correlationId":"c","checksum":")"
+            + cChecksum + R"(","result":"accepted","reason":")" + cLong + R"("})")
+            .IsNone());
+
+    // UpdateState failures.
+    EXPECT_FALSE(parseUpdate("{}").IsNone());
+    EXPECT_FALSE(parseUpdate(build("c", cLong, "stateChecksum", cChecksum, "state", "state")).IsNone());
+    EXPECT_FALSE(parseUpdate(build(cLong, "1", "stateChecksum", cChecksum, "state", "state")).IsNone());
+    EXPECT_FALSE(parseUpdate(build("c", "1", "stateChecksum", "zz", "state", "state")).IsNone());
+    EXPECT_FALSE(parseUpdate(build("c", "1", "stateChecksum", cChecksum, "state", cLong)).IsNone());
+}
+
 } // namespace aos::common::cloudprotocol

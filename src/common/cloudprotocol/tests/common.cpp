@@ -268,4 +268,19 @@ TEST_F(CloudProtocolCommon, ProtocolFromJSON)
     EXPECT_STREQ(protocol.mCorrelationID.CStr(), "corr-id");
 }
 
+TEST_F(CloudProtocolCommon, AosIdentityUnknownTypeIsIgnored)
+{
+    auto [jsonVar, err] = common::utils::ParseJson(R"({"id":"id","type":"unknown-type","title":"title"})");
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    AosIdentity identity;
+
+    err = ParseAosIdentity(common::utils::CaseInsensitiveObjectWrapper(jsonVar), identity);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(identity.mID, std::optional<std::string> {"id"});
+    EXPECT_EQ(identity.mTitle, std::optional<std::string> {"title"});
+    EXPECT_FALSE(identity.mType.has_value());
+}
+
 } // namespace aos::common::cloudprotocol

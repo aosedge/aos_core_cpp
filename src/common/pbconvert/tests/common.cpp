@@ -412,3 +412,211 @@ TEST_F(PBConvertCommon, ConvertNodeInfoToAosWithoutOptionalFields)
     // Verify no error
     EXPECT_TRUE(dst.mError.IsNone());
 }
+
+TEST_F(PBConvertCommon, ConvertAosErrorToProtoWithoutMessageUsesStringValue)
+{
+    auto result = aos::common::pbconvert::ConvertAosErrorToProto(aos::Error(aos::ErrorEnum::eNotFound));
+
+    EXPECT_EQ(result.aos_code(), static_cast<int32_t>(aos::ErrorEnum::eNotFound));
+    EXPECT_FALSE(result.message().empty());
+}
+
+TEST_F(PBConvertCommon, ConvertInstanceIdentWithPermissionsToProto)
+{
+    aos::InstanceIdent ident;
+
+    ident.mItemID    = "item";
+    ident.mSubjectID = "subject";
+    ident.mInstance  = 4;
+
+    aos::FunctionServicePermissions service1;
+    service1.mName = "service1";
+    service1.mPermissions.PushBack(aos::FunctionPermissions {"func1", "rw"});
+    service1.mPermissions.PushBack(aos::FunctionPermissions {"func2", "r"});
+
+    aos::FunctionServicePermissions service2;
+    service2.mName = "service2";
+
+    aos::StaticArray<aos::FunctionServicePermissions, 2> permissions;
+
+    permissions.PushBack(service1);
+    permissions.PushBack(service2);
+
+    auto result = aos::common::pbconvert::ConvertToProto(ident, permissions);
+
+    EXPECT_EQ(result.instance().item_id(), "item");
+    EXPECT_EQ(result.instance().instance(), 4);
+    ASSERT_EQ(result.permissions_size(), 2);
+    EXPECT_EQ(result.permissions().at("service1").permissions().at("func1"), "rw");
+    EXPECT_EQ(result.permissions().at("service1").permissions().at("func2"), "r");
+    EXPECT_EQ(result.permissions().at("service2").permissions_size(), 0);
+}
+
+TEST_F(PBConvertCommon, ConvertInstanceFilterToAos)
+{
+    ::common::v2::InstanceFilter src;
+
+    src.set_item_id("item");
+    src.set_version("1.0.0");
+    src.set_subject_id("subject");
+    src.set_instance(5);
+
+    aos::InstanceFilter dst;
+
+    aos::common::pbconvert::ConvertToAos(src, dst);
+
+    ASSERT_TRUE(dst.mItemID.HasValue());
+    EXPECT_EQ(*dst.mItemID, "item");
+    ASSERT_TRUE(dst.mVersion.HasValue());
+    EXPECT_EQ(*dst.mVersion, "1.0.0");
+    ASSERT_TRUE(dst.mSubjectID.HasValue());
+    EXPECT_EQ(*dst.mSubjectID, "subject");
+    ASSERT_TRUE(dst.mInstance.HasValue());
+    EXPECT_EQ(*dst.mInstance, 5);
+
+    ::common::v2::InstanceFilter empty;
+
+    empty.set_instance(-1);
+
+    aos::InstanceFilter emptyDst;
+
+    aos::common::pbconvert::ConvertToAos(empty, emptyDst);
+
+    EXPECT_FALSE(emptyDst.mItemID.HasValue());
+    EXPECT_FALSE(emptyDst.mVersion.HasValue());
+    EXPECT_FALSE(emptyDst.mSubjectID.HasValue());
+    EXPECT_FALSE(emptyDst.mInstance.HasValue());
+}
+
+TEST_F(PBConvertCommon, ConvertOSInfoAndArchInfoToAosErrors)
+{
+    const std::string cTooLong(100000, 'x');
+
+    ::common::v2::OSInfo osInfo;
+    aos::OSInfo          aosOSInfo;
+
+    osInfo.set_os(cTooLong);
+    EXPECT_FALSE(aos::common::pbconvert::ConvertToAos(osInfo, aosOSInfo).IsNone());
+
+    osInfo.set_os("linux");
+    for (int i = 0; i < 1000; ++i) {
+        osInfo.add_features("f");
+    }
+    EXPECT_FALSE(aos::common::pbconvert::ConvertToAos(osInfo, aosOSInfo).IsNone());
+
+    ::common::v2::ArchInfo archInfo;
+    aos::ArchInfo          aosArchInfo;
+
+    archInfo.set_architecture(cTooLong);
+    EXPECT_FALSE(aos::common::pbconvert::ConvertToAos(archInfo, aosArchInfo).IsNone());
+}
+
+TEST_F(PBConvertCommon, ConvertCPUPartitionAttributeToAosErrors)
+{
+    const std::string cTooLong(100000, 'x');
+
+    // CPU: arch error and overflow.
+    {
+        google::protobuf::RepeatedPtrField<iamanager::v7::CPUInfo> src;
+        aos::CPUInfoArray                                          dst;
+
+        src.Add()->mutable_arch_info()->set_architecture(cTooLong);
+        EXPECT_FALSE(aos::common::pbconvert::ConvertToAos(src, dst).IsNone());
+
+        src.Clear();
+        for (int i = 0; i < 1000; ++i) {
+            src.Add()->mutable_arch_info()->set_architecture("x86");
+        }
+        EXPECT_FALSE(aos::common::pbconvert::ConvertToAos(src, dst).IsNone());
+    }
+
+    // Partitions: types overflow and array overflow.
+    {
+        google::protobuf::RepeatedPtrField<iamanager::v7::PartitionInfo> src;
+        aos::PartitionInfoArray                                          dst;
+
+        auto* partition = src.Add();
+
+        for (int i = 0; i < 1000; ++i) {
+            partition->add_types("t");
+        }
+        EXPECT_FALSE(aos::common::pbconvert::ConvertToAos(src, dst).IsNone());
+
+        src.Clear();
+        for (int i = 0; i < 1000; ++i) {
+            src.Add()->set_name("p");
+        }
+        EXPECT_FALSE(aos::common::pbconvert::ConvertToAos(src, dst).IsNone());
+    }
+
+    // Attributes overflow.
+    {
+        google::protobuf::RepeatedPtrField<iamanager::v7::NodeAttribute> src;
+        aos::NodeAttributeArray                                          dst;
+
+        for (int i = 0; i < 1000; ++i) {
+            src.Add()->set_name("a");
+        }
+        EXPECT_FALSE(aos::common::pbconvert::ConvertToAos(src, dst).IsNone());
+    }
+}
+
+TEST_F(PBConvertCommon, ConvertNodeInfoToAosErrors)
+{
+    const std::string cTooLong(100000, 'x');
+
+    auto aosInfo = std::make_unique<aos::NodeInfo>();
+
+    iamanager::v7::NodeInfo info;
+
+    info.mutable_os_info()->set_os("linux");
+    info.set_state("provisioned");
+
+    // OS features overflow.
+    {
+        auto copy = info;
+
+        for (int i = 0; i < 1000; ++i) {
+            copy.mutable_os_info()->add_features("f");
+        }
+        EXPECT_FALSE(aos::common::pbconvert::ConvertToAos(copy, *aosInfo).IsNone());
+    }
+
+    // CPUs overflow.
+    {
+        auto copy = info;
+
+        for (int i = 0; i < 1000; ++i) {
+            copy.add_cpus();
+        }
+        EXPECT_FALSE(aos::common::pbconvert::ConvertToAos(copy, *aosInfo).IsNone());
+    }
+
+    // Partitions overflow.
+    {
+        auto copy = info;
+
+        for (int i = 0; i < 1000; ++i) {
+            copy.add_partitions();
+        }
+        EXPECT_FALSE(aos::common::pbconvert::ConvertToAos(copy, *aosInfo).IsNone());
+    }
+
+    // Attributes overflow.
+    {
+        auto copy = info;
+
+        for (int i = 0; i < 1000; ++i) {
+            copy.add_attrs();
+        }
+        EXPECT_FALSE(aos::common::pbconvert::ConvertToAos(copy, *aosInfo).IsNone());
+    }
+
+    // Invalid state.
+    {
+        auto copy = info;
+
+        copy.set_state("invalid-state");
+        EXPECT_FALSE(aos::common::pbconvert::ConvertToAos(copy, *aosInfo).IsNone());
+    }
+}

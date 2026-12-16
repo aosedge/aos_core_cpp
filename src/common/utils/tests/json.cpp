@@ -356,4 +356,49 @@ TEST_F(JsonTest, Stringify)
     EXPECT_EQ(object->get("key").convert<std::string>(), "value");
 }
 
+TEST_F(JsonTest, CaseInsensitiveObjectWrapperConvertsToObjectPtr)
+{
+    Poco::JSON::Object::Ptr object = new Poco::JSON::Object();
+    object->set("Key", 1);
+
+    CaseInsensitiveObjectWrapper wrapper(object);
+
+    Poco::JSON::Object::Ptr converted = static_cast<Poco::JSON::Object::Ptr>(wrapper);
+
+    EXPECT_EQ(converted, object);
+}
+
+TEST_F(JsonTest, GetValueAndOptionalValueDefaults)
+{
+    Poco::JSON::Object::Ptr object = new Poco::JSON::Object();
+    object->set("Number", 5);
+    object->set("Text", "text");
+
+    CaseInsensitiveObjectWrapper wrapper(object);
+
+    EXPECT_EQ(wrapper.GetValue<int>("number"), 5);
+    EXPECT_EQ(wrapper.GetValue<int>("missing"), 0);
+    EXPECT_EQ(wrapper.GetValue<int>("missing", 7), 7);
+    EXPECT_EQ(wrapper.GetValue<std::string>("missing", "default"), "default");
+    EXPECT_EQ(wrapper.GetValue<std::string>("text"), "text");
+    EXPECT_FALSE(wrapper.GetValue<bool>("missing"));
+
+    EXPECT_EQ(wrapper.GetOptionalValue<int>("number"), std::optional<int> {5});
+    EXPECT_FALSE(wrapper.GetOptionalValue<int>("missing").has_value());
+    EXPECT_FALSE(wrapper.GetOptionalValue<std::string>("missing").has_value());
+}
+
+TEST_F(JsonTest, GetArrayValueMissingKeyReturnsEmpty)
+{
+    Poco::JSON::Object::Ptr object = new Poco::JSON::Object();
+
+    CaseInsensitiveObjectWrapper wrapper(object);
+
+    EXPECT_TRUE(GetArrayValue<std::string>(wrapper, "missing").empty());
+    EXPECT_TRUE(GetArrayValue<int>(wrapper, "missing").empty());
+    EXPECT_TRUE(GetArrayValue<std::string>(wrapper, "missing", [](const Poco::Dynamic::Var& v) {
+        return v.convert<std::string>();
+    }).empty());
+}
+
 } // namespace aos::common::utils

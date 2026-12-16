@@ -9,6 +9,8 @@
 #include <fstream>
 #include <limits>
 
+#include <unistd.h>
+
 #include <gtest/gtest.h>
 
 #include <core/common/tests/utils/log.hpp>
@@ -180,6 +182,110 @@ TEST_F(FSTest, CalculateSizeOverflow)
     ASSERT_EQ(err, aos::ErrorEnum::eNone);
     EXPECT_EQ(size, 2 * cFileSize);
     EXPECT_GT(size, static_cast<uintmax_t>(std::numeric_limits<int>::max()));
+}
+
+TEST_F(FSTest, MkTmpDirFailsIfParentMissing)
+{
+    auto [path, err] = MkTmpDir(std::string(cTestDir) + "/missing/parent", "pattern");
+
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+    EXPECT_TRUE(path.empty());
+}
+
+TEST_F(FSTest, CalculateSizeNotSupported)
+{
+    auto [missingSize, missingErr] = CalculateSize(std::string(cTestDir) + "/missing");
+
+    EXPECT_TRUE(missingErr.Is(ErrorEnum::eNotSupported)) << tests::utils::ErrorToStr(missingErr);
+    EXPECT_EQ(missingSize, 0u);
+
+    auto [deviceSize, deviceErr] = CalculateSize("/dev/null");
+
+    EXPECT_TRUE(deviceErr.Is(ErrorEnum::eNotSupported)) << tests::utils::ErrorToStr(deviceErr);
+    EXPECT_EQ(deviceSize, 0u);
+}
+
+TEST_F(FSTest, CalculateSizeOfRegularFile)
+{
+    const auto file = std::filesystem::path(cTestDir) / "file.bin";
+
+    std::filesystem::create_directories(cTestDir);
+
+    {
+        std::ofstream stream(file, std::ios::binary);
+
+        stream << "12345";
+    }
+
+    auto [size, err] = CalculateSize(file.string());
+
+    EXPECT_TRUE(err.IsNone());
+    EXPECT_EQ(size, 5u);
+}
+
+TEST_F(FSTest, ChangeOwnerFailsForMissingPath)
+{
+    EXPECT_ANY_THROW(ChangeOwner(std::string(cTestDir) + "/missing", getuid(), getgid()));
+}
+
+TEST_F(FSTest, ChangeOwnerRecursive)
+{
+    const auto root = std::filesystem::path(cTestDir) / "owner";
+
+    std::filesystem::create_directories(root / "sub");
+
+    {
+        std::ofstream stream(root / "sub" / "file.txt");
+
+        stream << "data";
+    }
+
+    // Changing the owner to the current one is always permitted.
+    EXPECT_NO_THROW(ChangeOwner(root.string(), getuid(), getgid()));
+}
+
+TEST_F(FSTest, JoinPath)
+{
+    EXPECT_EQ(JoinPath("/base", "entry"), "/base/entry");
+    EXPECT_EQ(JoinPath("/base/", "/entry"), "/base/entry");
+    EXPECT_EQ(JoinPath("base", "a", "/b", std::string("c")), "base/a/b/c");
+    EXPECT_EQ(JoinPath("", "a"), "a");
+}
+
+TEST_F(FSTest, GetMountPoint)
+{
+    auto [mountPoint, err] = GetMountPoint("/proc");
+
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+    EXPECT_EQ(mountPoint.rfind("/proc", 0), 0u) << mountPoint;
+
+    std::filesystem::create_directories(cTestDir);
+
+    auto [dirMountPoint, dirErr] = GetMountPoint(std::filesystem::absolute(cTestDir).string());
+
+    ASSERT_TRUE(dirErr.IsNone()) << tests::utils::ErrorToStr(dirErr);
+    EXPECT_FALSE(dirMountPoint.empty());
+}
+
+TEST_F(FSTest, GetMountPointFailsForMissingPath)
+{
+    auto [mountPoint, err] = GetMountPoint(std::string(cTestDir) + "/missing");
+
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+    EXPECT_TRUE(mountPoint.empty());
+}
+
+TEST_F(FSTest, GetBlockDevice)
+{
+    auto [device, err] = GetBlockDevice("/proc");
+
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+    EXPECT_EQ(device, "proc");
+
+    auto [missingDevice, missingErr] = GetBlockDevice(std::string(cTestDir) + "/missing");
+
+    EXPECT_TRUE(missingErr.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(missingErr);
+    EXPECT_TRUE(missingDevice.empty());
 }
 
 } // namespace aos::common::utils

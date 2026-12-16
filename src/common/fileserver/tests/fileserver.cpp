@@ -846,4 +846,40 @@ TEST_F(FileRequestHandlerTest, DownloadDirectoryReturnsNotFound)
     EXPECT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_NOT_FOUND);
 }
 
+TEST_F(FileRequestHandlerTest, DownloadFileIgnoresQueryString)
+{
+    const std::string content = "query content";
+
+    WriteFile("download/query.txt", content);
+
+    Poco::Net::HTTPClientSession session("localhost", mPort);
+    Poco::Net::HTTPRequest       request(Poco::Net::HTTPRequest::HTTP_GET, "/query.txt?token=abc&x=1");
+    Poco::Net::HTTPResponse      response;
+
+    session.sendRequest(request);
+    auto& rs = session.receiveResponse(response);
+
+    EXPECT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_OK);
+
+    std::stringstream ss;
+    Poco::StreamCopier::copyStream(rs, ss);
+    EXPECT_EQ(ss.str(), content);
+}
+
+TEST_F(FileRequestHandlerTest, SymlinkLoopReturnsInternalError)
+{
+    std::filesystem::create_symlink("loop", "download/loop");
+
+    Poco::Net::HTTPClientSession session("localhost", mPort);
+    Poco::Net::HTTPRequest       request(Poco::Net::HTTPRequest::HTTP_GET, "/loop");
+    Poco::Net::HTTPResponse      response;
+
+    session.sendRequest(request);
+    session.receiveResponse(response);
+
+    EXPECT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
+
+    std::filesystem::remove("download/loop");
+}
+
 } // namespace aos::common::fileserver::test

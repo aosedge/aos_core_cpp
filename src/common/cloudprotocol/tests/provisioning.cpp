@@ -250,4 +250,68 @@ TEST_F(CloudProtocolProvisioning, DeprovisioningResponseWithError)
     EXPECT_EQ(common::utils::Stringify(json), cJSON);
 }
 
+TEST_F(CloudProtocolProvisioning, FromJSONErrors)
+{
+    const std::string cLong(100000, 'x');
+
+    auto parseStart = [](const std::string& body) {
+        auto [jsonVar, err] = common::utils::ParseJson(body);
+        EXPECT_TRUE(err.IsNone()) << body;
+
+        auto request = std::make_unique<StartProvisioningRequest>();
+
+        return FromJSON(common::utils::CaseInsensitiveObjectWrapper(jsonVar), *request);
+    };
+
+    auto parseFinish = [](const std::string& body) {
+        auto [jsonVar, err] = common::utils::ParseJson(body);
+        EXPECT_TRUE(err.IsNone()) << body;
+
+        auto request = std::make_unique<FinishProvisioningRequest>();
+
+        return FromJSON(common::utils::CaseInsensitiveObjectWrapper(jsonVar), *request);
+    };
+
+    auto parseDeprovisioning = [](const std::string& body) {
+        auto [jsonVar, err] = common::utils::ParseJson(body);
+        EXPECT_TRUE(err.IsNone()) << body;
+
+        auto request = std::make_unique<DeprovisioningRequest>();
+
+        return FromJSON(common::utils::CaseInsensitiveObjectWrapper(jsonVar), *request);
+    };
+
+    const std::vector<std::string> cCommon = {
+        R"({})",
+        R"({"node":{},"correlationId":"id","password":"p"})",
+        R"({"node":{"codename":")" + cLong + R"("},"correlationId":"id","password":"p"})",
+        R"({"node":{"codename":"n"},"correlationId":")" + cLong + R"(","password":"p"})",
+        R"({"node":{"codename":"n"},"correlationId":"id","password":")" + cLong + R"("})",
+    };
+
+    for (const auto& body : cCommon) {
+        EXPECT_FALSE(parseStart(body).IsNone()) << body.substr(0, 200);
+        EXPECT_FALSE(parseDeprovisioning(body).IsNone()) << body.substr(0, 200);
+        EXPECT_FALSE(parseFinish(body).IsNone()) << body.substr(0, 200);
+    }
+
+    const std::string cHead = R"({"node":{"codename":"n"},"correlationId":"id",)";
+
+    EXPECT_FALSE(parseFinish(cHead + R"("password":"p"})").IsNone());
+    EXPECT_FALSE(parseFinish(cHead + R"("certificates":[{"type":"bad","chain":"c"}],"password":"p"})").IsNone());
+    EXPECT_FALSE(
+        parseFinish(cHead + R"("certificates":[{"type":"cm","chain":")" + cLong + R"("}],"password":"p"})").IsNone());
+
+    std::string many = cHead + R"("certificates":[)";
+
+    for (int i = 0; i < 1000; ++i) {
+        many += R"({"type":"cm","chain":"c"},)";
+    }
+
+    many.back() = ']';
+    many += R"(,"password":"p"})";
+
+    EXPECT_FALSE(parseFinish(many).IsNone());
+}
+
 } // namespace aos::common::cloudprotocol

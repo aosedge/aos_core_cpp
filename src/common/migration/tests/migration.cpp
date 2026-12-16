@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 
 #include <common/migration/migration.hpp>
+#include <common/utils/exception.hpp>
 
 using namespace testing;
 
@@ -126,4 +127,26 @@ TEST_F(MigrationTest, MergeMigration)
     EXPECT_TRUE(fs::exists(fs::path(cMergedMigrationDir) / firstUpSql));
     EXPECT_TRUE(fs::exists(fs::path(cMergedMigrationDir) / secondUpSql));
     EXPECT_TRUE(fs::exists(fs::path(cMergedMigrationDir) / secondDownSql));
+}
+TEST_F(MigrationTest, ConstructorFailsIfMigrationDirDoesNotExist)
+{
+    EXPECT_THROW((aos::common::migration::Migration {*mSession, "database/not-existing", cMergedMigrationDir}),
+        aos::common::utils::AosException);
+}
+
+TEST_F(MigrationTest, MigrateToVersionFailsIfScriptIsMissing)
+{
+    aos::common::migration::Migration migration {*mSession, cMigrationDir, cMergedMigrationDir};
+
+    EXPECT_THROW(migration.MigrateToVersion(1), aos::common::utils::AosException);
+    EXPECT_EQ(migration.GetCurrentVersion(), 0);
+}
+
+TEST_F(MigrationTest, MigrateToCurrentVersionIsNoOp)
+{
+    aos::common::migration::Migration migration {*mSession, cMigrationDir, cMergedMigrationDir};
+
+    migration.MigrateToVersion(0);
+
+    EXPECT_EQ(migration.GetCurrentVersion(), 0);
 }
