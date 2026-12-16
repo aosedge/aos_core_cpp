@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <future>
 #include <thread>
 #include <vector>
 
@@ -723,6 +724,253 @@ TEST_F(PublicMessageHandlerTest, SubscribeNodeChanged)
         << status.error_message() << " (" << status.error_code() << ")";
 
     LOG_DBG() << "SubscribeNodeChanged test finished";
+}
+
+/***********************************************************************************************************************
+ * Additional tests
+ **********************************************************************************************************************/
+
+TEST_F(PublicMessageHandlerTest, InitFailsOnCurrentNodeInfoError)
+{
+    currentnode::CurrentNodeHandlerMock currentNodeHandler;
+    PublicMessageHandler                handler;
+
+    EXPECT_CALL(currentNodeHandler, GetCurrentNodeInfo).WillOnce(Return(ErrorEnum::eFailed));
+
+    EXPECT_TRUE(
+        handler.Init(mNodeController, mIdentProvider, mPermHandler, currentNodeHandler, mNodeManager, mCertProvider)
+            .Is(ErrorEnum::eFailed));
+}
+
+TEST_F(PublicMessageHandlerTest, GetCertFailsOnInvalidSerial)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMPublicCertificateService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    grpc::ClientContext         context;
+    iamproto::GetCertKeyRequest request;
+    iamproto::CertKeyInfo       response;
+
+    request.set_serial("not-a-hex");
+    request.set_storage_id("test-type");
+
+    EXPECT_CALL(mCertProvider, GetCertKey).Times(0);
+
+    EXPECT_FALSE(clientStub->GetCertKey(&context, request, &response).ok());
+}
+
+TEST_F(PublicMessageHandlerTest, SubscribeCertsChangedFailsOnUnsubscribe)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMPublicCertificateService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    grpc::ClientContext                      context;
+    iamproto::SubscribeCertKeyChangedRequest request;
+    iamanager::v7::CertKeyInfo               response;
+
+    request.set_storage_id("test-type");
+
+    CertInfo certInfo;
+    certInfo.mCertURL = "test-cert-url";
+
+    EXPECT_CALL(mCertProvider, SubscribeCertKeyListener)
+        .WillOnce(Invoke([&certInfo](const String&, iamclient::CertKeyListenerItf& listener) {
+            listener.OnCertKeyChanged(certInfo);
+
+            return ErrorEnum::eNone;
+        }));
+    EXPECT_CALL(mCertProvider, UnsubscribeListener).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto reader = clientStub->SubscribeCertKeyChanged(&context, request);
+
+    ASSERT_TRUE(reader->Read(&response));
+    EXPECT_EQ(response.cert_url(), "test-cert-url");
+
+    // Closing the handler finishes the stream on the server side.
+    mPublicMessageHandler.Close();
+
+    EXPECT_FALSE(reader->Read(&response));
+    EXPECT_FALSE(reader->Finish().ok());
+}
+
+TEST_F(PublicMessageHandlerTest, SubscribeRootCertsChangedSucceeds)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMPublicCertificateService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    grpc::ClientContext            context;
+    google::protobuf::Empty        request;
+    iamanager::v7::RootCertsInfos  response;
+    CertInfo                       certInfo;
+    iamclient::CertKeyListenerItf* subscribedListener = nullptr;
+
+    certInfo.mCertURL = "root-cert-url";
+
+    EXPECT_CALL(mCertProvider, SubscribeRootCertsListener)
+        .WillOnce(Invoke([&](iamclient::CertKeyListenerItf& listener) {
+            subscribedListener = &listener;
+
+            listener.OnCertKeyChanged(certInfo);
+
+            return ErrorEnum::eNone;
+        }));
+    EXPECT_CALL(mCertProvider, UnsubscribeListener).WillOnce(Invoke([&](iamclient::CertKeyListenerItf& listener) {
+        EXPECT_EQ(&listener, subscribedListener);
+
+        return ErrorEnum::eNone;
+    }));
+
+    auto reader = clientStub->SubscribeRootCertsChanged(&context, request);
+
+    ASSERT_TRUE(reader->Read(&response));
+    ASSERT_EQ(response.root_certs_size(), 1);
+    EXPECT_EQ(response.root_certs(0).cert_url(), "root-cert-url");
+
+    // Closing the handler finishes the stream on the server side.
+    mPublicMessageHandler.Close();
+
+    EXPECT_FALSE(reader->Read(&response));
+    EXPECT_TRUE(reader->Finish().ok());
+}
+
+TEST_F(PublicMessageHandlerTest, SubscribeRootCertsChangedFailsOnSubscribe)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMPublicCertificateService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    grpc::ClientContext           context;
+    google::protobuf::Empty       request;
+    iamanager::v7::RootCertsInfos response;
+
+    EXPECT_CALL(mCertProvider, SubscribeRootCertsListener).WillOnce(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(mCertProvider, UnsubscribeListener).Times(0);
+
+    auto reader = clientStub->SubscribeRootCertsChanged(&context, request);
+
+    EXPECT_FALSE(reader->Read(&response));
+    EXPECT_FALSE(reader->Finish().ok());
+}
+
+TEST_F(PublicMessageHandlerTest, SubscribeRootCertsChangedFailsOnUnsubscribe)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMPublicCertificateService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    grpc::ClientContext           context;
+    google::protobuf::Empty       request;
+    iamanager::v7::RootCertsInfos response;
+    CertInfo                      certInfo;
+
+    EXPECT_CALL(mCertProvider, SubscribeRootCertsListener)
+        .WillOnce(Invoke([&certInfo](iamclient::CertKeyListenerItf& listener) {
+            listener.OnCertKeyChanged(certInfo);
+
+            return ErrorEnum::eNone;
+        }));
+    EXPECT_CALL(mCertProvider, UnsubscribeListener).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto reader = clientStub->SubscribeRootCertsChanged(&context, request);
+
+    ASSERT_TRUE(reader->Read(&response));
+
+    mPublicMessageHandler.Close();
+
+    EXPECT_FALSE(reader->Read(&response));
+    EXPECT_FALSE(reader->Finish().ok());
+}
+
+TEST_F(PublicMessageHandlerTest, GetSubjectsReturnsSubjects)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMPublicIdentityService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    grpc::ClientContext     context;
+    google::protobuf::Empty request;
+    iamproto::Subjects      response;
+
+    EXPECT_CALL(mIdentProvider, GetSubjects).WillOnce(Invoke([](Array<StaticString<cIDLen>>& out) {
+        EXPECT_TRUE(out.PushBack("subject1").IsNone());
+        EXPECT_TRUE(out.PushBack("subject2").IsNone());
+
+        return ErrorEnum::eNone;
+    }));
+
+    const auto status = clientStub->GetSubjects(&context, request, &response);
+
+    ASSERT_TRUE(status.ok()) << status.error_message();
+    ASSERT_EQ(response.subjects_size(), 2);
+    EXPECT_EQ(response.subjects(0), "subject1");
+    EXPECT_EQ(response.subjects(1), "subject2");
+}
+
+TEST_F(PublicMessageHandlerTest, RegisterNodeAllowsOnlyUnprovisionedNodes)
+{
+    auto clientStub = CreateClientStub<iamproto::IAMPublicNodesService>();
+    ASSERT_NE(clientStub, nullptr) << "Failed to create client stub";
+
+    grpc::ClientContext context;
+
+    auto stream = clientStub->RegisterNode(&context);
+    ASSERT_NE(stream, nullptr) << "Failed to create client stream";
+
+    iamproto::IAMOutgoingMessages nodeInfoMessage;
+
+    nodeInfoMessage.mutable_node_info()->set_node_id("node1");
+    nodeInfoMessage.mutable_node_info()->set_state(NodeState(NodeStateEnum::eUnprovisioned).ToString().CStr());
+
+    // The second node info is processed after the first one is linked to the stream handler.
+    std::promise<void> secondNodeInfoProcessed;
+
+    EXPECT_CALL(mNodeManager, SetNodeInfo)
+        .WillOnce(Invoke([](const NodeInfo& info) {
+            EXPECT_EQ(info.mNodeID, "node1");
+            EXPECT_TRUE(info.mIsConnected);
+
+            return ErrorEnum::eNone;
+        }))
+        .WillOnce(DoAll(InvokeWithoutArgs([&secondNodeInfoProcessed]() { secondNodeInfoProcessed.set_value(); }),
+            Return(ErrorEnum::eNone)));
+
+    ASSERT_TRUE(stream->Write(nodeInfoMessage));
+    ASSERT_TRUE(stream->Write(nodeInfoMessage));
+    ASSERT_EQ(secondNodeInfoProcessed.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    auto handler = mNodeController.GetNodeStreamHandler("node1");
+    ASSERT_NE(handler, nullptr);
+
+    auto async = std::async(std::launch::async, [&]() {
+        iamproto::IAMIncomingMessages incoming;
+
+        ASSERT_TRUE(stream->Read(&incoming));
+        ASSERT_TRUE(incoming.has_start_provisioning_request());
+
+        // Provisioned node is not allowed on the public stream and gets unlinked before the response is handled.
+        auto provisionedMessage = nodeInfoMessage;
+
+        provisionedMessage.mutable_node_info()->set_state(NodeState(NodeStateEnum::eProvisioned).ToString().CStr());
+
+        ASSERT_TRUE(stream->Write(provisionedMessage));
+
+        iamproto::IAMOutgoingMessages outgoing;
+
+        outgoing.mutable_start_provisioning_response();
+
+        ASSERT_TRUE(stream->Write(outgoing));
+    });
+
+    iamproto::StartProvisioningRequest  request;
+    iamproto::StartProvisioningResponse response;
+
+    auto status = handler->StartProvisioning(&request, &response, std::chrono::seconds(5));
+
+    async.wait();
+
+    ASSERT_TRUE(status.ok()) << status.error_message();
+    EXPECT_EQ(mNodeController.GetNodeStreamHandler("node1"), nullptr);
+
+    EXPECT_CALL(mNodeManager, SetNodeConnected).WillRepeatedly(Return(ErrorEnum::eNone));
+
+    stream->WritesDone();
 }
 
 } // namespace aos::iam::iamserver

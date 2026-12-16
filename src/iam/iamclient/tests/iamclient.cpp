@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <future>
+
 #include <gmock/gmock.h>
 #include <google/protobuf/util/message_differencer.h>
 #include <grpcpp/server_builder.h>
@@ -13,6 +15,8 @@
 #include <core/common/tests/mocks/certprovidermock.hpp>
 #include <core/common/tests/mocks/identprovidermock.hpp>
 #include <core/common/tests/utils/log.hpp>
+#include <core/common/tools/heapallocator.hpp>
+#include <core/iam/tests/mocks/certloadermock.hpp>
 #include <core/iam/tests/mocks/currentnodemock.hpp>
 #include <core/iam/tests/mocks/provisionmanagermock.hpp>
 
@@ -47,27 +51,6 @@ inline bool operator==(const iamanager::v7::NodeInfo& left, const iamanager::v7:
 }
 
 } // namespace iamanager::v7
-
-namespace aos::crypto {
-
-class CertLoaderStub : public CertLoaderItf {
-public:
-    RetWithError<SharedPtr<x509::CertificateChain>> LoadCertsChainByURL(const String& url) override
-    {
-        (void)url;
-
-        return {SharedPtr<x509::CertificateChain>(), ErrorEnum::eNone};
-    }
-
-    RetWithError<SharedPtr<PrivateKeyItf>> LoadPrivKeyByURL(const String& url) override
-    {
-        (void)url;
-
-        return {SharedPtr<PrivateKeyItf>()};
-    }
-};
-
-} // namespace aos::crypto
 
 namespace aos::iam::iamclient {
 
@@ -297,6 +280,12 @@ public:
 
                     OnUpdateRootCertsResponse(response.node_id(), response.error());
                     mResponseCV.notify_all();
+                } else if (incomingMsg.has_get_root_certs_fingerprints_response()) {
+                    const auto& response = incomingMsg.get_root_certs_fingerprints_response();
+
+                    OnRootCertsFingerprintsResponse(
+                        response.node_id(), ConvertFromProtoArray(response.cert_fingerprints()), response.error());
+                    mResponseCV.notify_all();
                 }
             }
         } catch (const std::exception& e) {
@@ -404,7 +393,19 @@ public:
         mStream->Write(request);
     }
 
+    void GetRootCertsFingerprintsRequest(const std::string& id)
+    {
+        iamanager::v7::IAMIncomingMessages request;
+
+        request.mutable_get_root_certs_fingerprints_request()->set_node_id(id);
+
+        mStream->Write(request);
+    }
+
     MOCK_METHOD(void, OnNodeInfo, (const iamanager::v7::NodeInfo& nodeInfo));
+    MOCK_METHOD(void, OnRootCertsFingerprintsResponse,
+        (const std::string& nodeID, const std::vector<std::string>& fingerprints,
+            const ::common::v2::ErrorInfo& errorInfo));
     MOCK_METHOD(void, OnStartProvisioningResponse, (const ::common::v2::ErrorInfo& errorInfo));
     MOCK_METHOD(void, OnFinishProvisioningResponse, (const ::common::v2::ErrorInfo& errorInfo));
     MOCK_METHOD(void, OnDeprovisionResponse, (const ::common::v2::ErrorInfo& errorInfo));
@@ -520,6 +521,46 @@ protected:
         return std::make_pair(std::move(server), std::move(client));
     }
 
+    static config::IAMClientConfig GetNewTestConfig()
+    {
+        auto config = GetConfig();
+
+        config.mMainIAMPublicServerURL    = "localhost:8390";
+        config.mMainIAMProtectedServerURL = "localhost:8391";
+
+        return config;
+    }
+
+    // Starts the server and the client in provisioning mode and waits until the node info is received.
+    std::pair<std::unique_ptr<TestPublicNodeService>, std::unique_ptr<IAMClient>> InitConnected(const NodeState& state)
+    {
+        const auto config = GetNewTestConfig();
+        auto       server = CreateServer(config.mMainIAMPublicServerURL);
+
+        std::promise<void> nodeInfoReceived;
+
+        EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo)
+            .WillOnce(DoAll(SetArgReferee<0>(DefaultNodeInfo(state)), Return(ErrorEnum::eNone)));
+        EXPECT_CALL(*server, OnNodeInfo(DefaultNodeInfoProto(state.ToString().CStr())))
+            .WillOnce(InvokeWithoutArgs([&nodeInfoReceived]() { nodeInfoReceived.set_value(); }));
+
+        auto client = CreateClient(true, config);
+        EXPECT_TRUE(client->Start().IsNone());
+
+        EXPECT_EQ(nodeInfoReceived.get_future().wait_for(cWaitTimeout), std::future_status::ready);
+
+        return std::make_pair(std::move(server), std::move(client));
+    }
+
+    static void WaitSignal(std::promise<void>& signal)
+    {
+        EXPECT_EQ(signal.get_future().wait_for(cWaitTimeout), std::future_status::ready);
+    }
+
+    static constexpr auto cWaitTimeout = std::chrono::seconds(5);
+
+    HeapAllocator mAllocator;
+
     const String                  cStorageID   = "iam";
     const String                  cPassword    = "admin";
     const ::common::v2::ErrorInfo cErrorInfoOK = ::common::v2::ErrorInfo();
@@ -529,7 +570,7 @@ protected:
     aos::iamclient::CertProviderMock            mCertProvider;
     TLSCredentialsMock                          mTLSCredentialsMock;
     iam::currentnode::CurrentNodeHandlerMock    mCurrentNodeHandler;
-    crypto::CertLoaderStub                      mCertLoader;
+    NiceMock<crypto::CertLoaderMock>            mCertLoader;
 };
 
 /***********************************************************************************************************************
@@ -885,6 +926,258 @@ TEST_F(IAMClientTest, UpdateRootCerts)
     server->WaitResponse();
 
     EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, GetRootCertsFingerprints)
+{
+    auto [server, client] = InitConnected(NodeStateEnum::eProvisioned);
+
+    EXPECT_CALL(mCertProvider, GetRootCerts(_)).WillOnce(Invoke([](Array<CertInfo>& certs) {
+        CertInfo info;
+
+        info.mCertURL = "file:///root.pem";
+
+        return certs.PushBack(info);
+    }));
+    EXPECT_CALL(mCertLoader, LoadCertsChainByURL(String("file:///root.pem"))).WillOnce(Invoke([this](const String&) {
+        auto                      chain = MakeShared<crypto::x509::CertificateChain>(&mAllocator);
+        crypto::x509::Certificate cert;
+        const uint8_t             raw[] = {1, 2, 3};
+
+        EXPECT_TRUE(cert.mRaw.Assign(Array<uint8_t>(raw, sizeof(raw))).IsNone());
+        EXPECT_TRUE(chain->PushBack(cert).IsNone());
+
+        return RetWithError<SharedPtr<crypto::x509::CertificateChain>> {chain, ErrorEnum::eNone};
+    }));
+
+    std::promise<void> responseReceived;
+
+    EXPECT_CALL(*server,
+        OnRootCertsFingerprintsResponse(
+            "node0", ElementsAre("039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81"), cErrorInfoOK))
+        .WillOnce(InvokeWithoutArgs([&responseReceived]() { responseReceived.set_value(); }));
+
+    server->GetRootCertsFingerprintsRequest("node0");
+    WaitSignal(responseReceived);
+
+    EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, GetRootCertsFingerprintsFails)
+{
+    auto [server, client] = InitConnected(NodeStateEnum::eProvisioned);
+
+    EXPECT_CALL(mCertProvider, GetRootCerts(_)).WillOnce(Return(ErrorEnum::eFailed));
+
+    std::promise<void> responseReceived;
+
+    EXPECT_CALL(*server, OnRootCertsFingerprintsResponse("node0", IsEmpty(), Not(cErrorInfoOK)))
+        .WillOnce(InvokeWithoutArgs([&responseReceived]() { responseReceived.set_value(); }));
+
+    server->GetRootCertsFingerprintsRequest("node0");
+    WaitSignal(responseReceived);
+
+    EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, FinishProvisioningFails)
+{
+    auto [server, client] = InitConnected(NodeStateEnum::eUnprovisioned);
+
+    EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo)
+        .WillOnce(DoAll(SetArgReferee<0>(DefaultNodeInfo(NodeStateEnum::eUnprovisioned)), Return(ErrorEnum::eNone)));
+    EXPECT_CALL(mProvisionManager, FinishProvisioning(cPassword)).WillOnce(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(mCurrentNodeHandler, SetState(_)).Times(0);
+
+    std::promise<void> responseReceived;
+
+    EXPECT_CALL(*server, OnFinishProvisioningResponse(Not(cErrorInfoOK)))
+        .WillOnce(InvokeWithoutArgs([&responseReceived]() { responseReceived.set_value(); }));
+
+    server->FinishProvisioningRequest("node0", cPassword.CStr());
+    WaitSignal(responseReceived);
+
+    EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, DeprovisionFails)
+{
+    auto [server, client] = InitConnected(NodeStateEnum::ePaused);
+
+    EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo)
+        .WillOnce(DoAll(SetArgReferee<0>(DefaultNodeInfo(NodeStateEnum::ePaused)), Return(ErrorEnum::eNone)));
+    EXPECT_CALL(mProvisionManager, Deprovision(cPassword)).WillOnce(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(mCurrentNodeHandler, SetState(_)).Times(0);
+
+    std::promise<void> responseReceived;
+
+    EXPECT_CALL(*server, OnDeprovisionResponse(Not(cErrorInfoOK))).WillOnce(InvokeWithoutArgs([&responseReceived]() {
+        responseReceived.set_value();
+    }));
+
+    server->DeprovisionRequest("node0", cPassword.CStr());
+    WaitSignal(responseReceived);
+
+    EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, PauseNodeSetStateFails)
+{
+    auto [server, client] = InitConnected(NodeStateEnum::eProvisioned);
+
+    EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo)
+        .WillOnce(DoAll(SetArgReferee<0>(DefaultNodeInfo(NodeStateEnum::eProvisioned)), Return(ErrorEnum::eNone)));
+    EXPECT_CALL(mCurrentNodeHandler, SetState(NodeState(NodeStateEnum::ePaused))).WillOnce(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(*server, OnNodeInfo(_)).Times(0);
+
+    std::promise<void> responseReceived;
+
+    EXPECT_CALL(*server, OnPauseNodeResponse(Not(cErrorInfoOK))).WillOnce(InvokeWithoutArgs([&responseReceived]() {
+        responseReceived.set_value();
+    }));
+
+    server->PauseNodeRequest("node0");
+    WaitSignal(responseReceived);
+
+    EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, ResumeNodeSetStateFails)
+{
+    auto [server, client] = InitConnected(NodeStateEnum::ePaused);
+
+    EXPECT_CALL(mCurrentNodeHandler, GetCurrentNodeInfo)
+        .WillOnce(DoAll(SetArgReferee<0>(DefaultNodeInfo(NodeStateEnum::ePaused)), Return(ErrorEnum::eNone)));
+    EXPECT_CALL(mCurrentNodeHandler, SetState(NodeState(NodeStateEnum::eProvisioned)))
+        .WillOnce(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(*server, OnNodeInfo(_)).Times(0);
+
+    std::promise<void> responseReceived;
+
+    EXPECT_CALL(*server, OnResumeNodeResponse(Not(cErrorInfoOK))).WillOnce(InvokeWithoutArgs([&responseReceived]() {
+        responseReceived.set_value();
+    }));
+
+    server->ResumeNodeRequest("node0");
+    WaitSignal(responseReceived);
+
+    EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, CreateKeyWithSubjectFails)
+{
+    auto [server, client] = InitConnected(NodeStateEnum::eUnprovisioned);
+
+    EXPECT_CALL(mProvisionManager, CreateKey(cStorageID, String("subject"), cPassword, _))
+        .WillOnce(Return(ErrorEnum::eFailed));
+
+    std::promise<void> responseReceived;
+
+    EXPECT_CALL(*server, OnCreateKeyResponse(std::string(cStorageID.CStr()), "", Not(cErrorInfoOK)))
+        .WillOnce(InvokeWithoutArgs([&responseReceived]() { responseReceived.set_value(); }));
+
+    server->CreateKeyRequest("node0", "subject", cStorageID.CStr(), cPassword.CStr());
+    WaitSignal(responseReceived);
+
+    EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, ApplyCertFails)
+{
+    auto [server, client] = InitConnected(NodeStateEnum::eUnprovisioned);
+
+    EXPECT_CALL(mProvisionManager, ApplyCert(cStorageID, _, _)).WillOnce(Return(ErrorEnum::eFailed));
+
+    std::promise<void> responseReceived;
+
+    EXPECT_CALL(*server, OnApplyCertResponse(std::string(cStorageID.CStr()), "", "", Not(cErrorInfoOK)))
+        .WillOnce(InvokeWithoutArgs([&responseReceived]() { responseReceived.set_value(); }));
+
+    server->ApplyCertRequest("node0", cStorageID.CStr(), "cert");
+    WaitSignal(responseReceived);
+
+    EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, GetCertKeyStorageIDsFails)
+{
+    auto [server, client] = InitConnected(NodeStateEnum::eUnprovisioned);
+
+    EXPECT_CALL(mProvisionManager, GetCertKeyStorageIDs())
+        .WillOnce(Return(RetWithError<provisionmanager::StorageIDs>({}, ErrorEnum::eFailed)));
+
+    std::promise<void> responseReceived;
+
+    EXPECT_CALL(*server, OnCertKeyStorageIDsResponse(IsEmpty())).WillOnce(InvokeWithoutArgs([&responseReceived]() {
+        responseReceived.set_value();
+    }));
+
+    server->GetCertKeyStorageIDsRequest("node0");
+    WaitSignal(responseReceived);
+
+    EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, UpdateRootCertsFails)
+{
+    auto [server, client] = InitConnected(NodeStateEnum::eUnprovisioned);
+
+    EXPECT_CALL(mProvisionManager, UpdateRootCerts(_, _)).WillOnce(Return(ErrorEnum::eFailed));
+
+    std::promise<void> responseReceived;
+
+    EXPECT_CALL(*server, OnUpdateRootCertsResponse("node0", Not(cErrorInfoOK)))
+        .WillOnce(InvokeWithoutArgs([&responseReceived]() { responseReceived.set_value(); }));
+
+    server->UpdateRootCertsRequest("node0", {"root_cert"});
+    WaitSignal(responseReceived);
+
+    EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, SetConnectedFailuresAreIgnored)
+{
+    EXPECT_CALL(mCurrentNodeHandler, SetConnected(true)).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto [server, client] = InitConnected(NodeStateEnum::eProvisioned);
+
+    std::promise<void> disconnected;
+
+    EXPECT_CALL(mCurrentNodeHandler, SetConnected(false))
+        .WillOnce(DoAll(InvokeWithoutArgs([&disconnected]() { disconnected.set_value(); }), Return(ErrorEnum::eFailed)))
+        .WillRepeatedly(Return(ErrorEnum::eFailed));
+
+    server.reset();
+    WaitSignal(disconnected);
+
+    EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, StartStopSubscribesCertChanges)
+{
+    EXPECT_CALL(mCertProvider, SubscribeCertKeyListener(String("iam"), _)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mCertProvider, SubscribeRootCertsListener(_)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mCertProvider, UnsubscribeListener(_)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mTLSCredentialsMock, GetMTLSClientCredentials(_))
+        .WillRepeatedly(Return(aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {
+            grpc::InsecureChannelCredentials(), aos::ErrorEnum::eNone}));
+
+    auto client = CreateClient(false, GetNewTestConfig());
+
+    EXPECT_TRUE(client->Start().IsNone());
+    EXPECT_TRUE(client->Stop().IsNone());
+}
+
+TEST_F(IAMClientTest, StartFailsOnSubscribeCertChanges)
+{
+    EXPECT_CALL(mCertProvider, SubscribeCertKeyListener(String("iam"), _)).WillOnce(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(mTLSCredentialsMock, GetMTLSClientCredentials(_))
+        .WillRepeatedly(Return(aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {
+            grpc::InsecureChannelCredentials(), aos::ErrorEnum::eNone}));
+
+    auto client = CreateClient(false, GetNewTestConfig());
+
+    EXPECT_TRUE(client->Start().Is(ErrorEnum::eFailed));
 }
 
 } // namespace aos::iam::iamclient
