@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <optional>
 #include <thread>
 
@@ -93,6 +94,26 @@ private:
 };
 
 /**
+ * Message that makes the WebSocket handler send a ping frame instead of a binary frame.
+ */
+constexpr auto cPingRequest = "\x01ping-request";
+
+/**
+ * Payload of the ping frame sent by the WebSocket handler.
+ */
+constexpr auto cPingPayload = "ping";
+
+/**
+ * Prefix of the pong frame payload pushed to the received messages queue.
+ */
+constexpr auto cPongPrefix = "pong:";
+
+/**
+ * Prefix of the Authorization header pushed to the received messages queue on a rejected WebSocket request.
+ */
+constexpr auto cUnauthorizedPrefix = "unauthorized:";
+
+/**
  * Discovery request handler.
  */
 class DiscoveryRequestHandler : public Poco::Net::HTTPRequestHandler {
@@ -124,6 +145,8 @@ public:
         } else if (request.getChunkedTransferEncoding()) {
             Poco::StreamCopier::copyToString(request.stream(), requestBody);
         }
+
+        mReceivedMessages.Push(requestBody);
 
         if (auto messageOpt = mSendMessageQueue.Pop(); messageOpt.has_value()) {
             response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
@@ -207,7 +230,8 @@ protected:
                     break;
                 } else if (opts == Poco::Net::WebSocket::FRAME_OP_PONG) {
                     LOG_DBG() << "Received WebSocket pong frame";
-                    continue;
+
+                    mReceivedMessages.Push(cPongPrefix + std::string(buffer.begin(), buffer.end()));
                 } else if (n > 0 && (opts == Poco::Net::WebSocket::FRAME_OP_BINARY)) {
                     mReceivedMessages.Push(std::string(buffer.begin(), buffer.end()));
                 }
@@ -234,6 +258,13 @@ private:
         try {
             while (mRunning) {
                 if (auto messageOpt = mSendMessageQueue.Pop(std::chrono::milliseconds(100)); messageOpt.has_value()) {
+                    if (*messageOpt == cPingRequest) {
+                        mWebSocket->sendFrame(cPingPayload, static_cast<int>(std::strlen(cPingPayload)),
+                            Poco::Net::WebSocket::FRAME_OP_PING | Poco::Net::WebSocket::FRAME_FLAG_FIN);
+
+                        continue;
+                    }
+
                     LOG_DBG() << "Sending WebSocket message" << aos::Log::Field("message", messageOpt->c_str());
 
                     mWebSocket->sendFrame(
@@ -254,6 +285,56 @@ private:
     std::atomic_bool                    mRunning {false};
     std::optional<Poco::Net::WebSocket> mWebSocket;
     std::thread                         mSenderThread;
+};
+
+/**
+ * Rejects WebSocket upgrade requests as unauthorized.
+ */
+class UnauthorizedRequestHandler : public Poco::Net::HTTPRequestHandler {
+public:
+    /**
+     * Constructor.
+     *
+     * @param receivedMessages received messages.
+     */
+    explicit UnauthorizedRequestHandler(MessageQueue& receivedMessages)
+        : mReceivedMessages(receivedMessages)
+    {
+    }
+
+    /**
+     * Makes the factory reject WebSocket requests as unauthorized.
+     *
+     * @param reject true to reject.
+     */
+    static void SetRejectWebSocket(bool reject) { sRejectWebSocket = reject; }
+
+    /**
+     * Returns whether WebSocket requests are rejected.
+     *
+     * @return bool.
+     */
+    static bool IsWebSocketRejected() { return sRejectWebSocket; }
+
+    /**
+     * Handle request.
+     *
+     * @param request request.
+     * @param response response.
+     */
+    void handleRequest(Poco::Net::HTTPServerRequest& request, Poco::Net::HTTPServerResponse& response) override
+    {
+        mReceivedMessages.Push(cUnauthorizedPrefix + request.get("Authorization", ""));
+
+        response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_UNAUTHORIZED);
+        response.setContentLength(0);
+        response.send();
+    }
+
+private:
+    static inline std::atomic_bool sRejectWebSocket {};
+
+    MessageQueue& mReceivedMessages;
 };
 
 /**
@@ -282,6 +363,10 @@ public:
     Poco::Net::HTTPRequestHandler* createRequestHandler(const Poco::Net::HTTPServerRequest& request) override
     {
         if (IsWebSocketRequest(request)) {
+            if (UnauthorizedRequestHandler::IsWebSocketRejected()) {
+                return new UnauthorizedRequestHandler(mReceivedMessages);
+            }
+
             return new WebSocketRequestHandler(mReceivedMessages, mSendMessageQueue);
         }
 

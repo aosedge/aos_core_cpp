@@ -22,6 +22,18 @@ namespace aos::cm::monitoring {
  */
 class ReceiverStub : public ReceiverItf {
 public:
+    /**
+     * Sets error returned by the receive method.
+     *
+     * @param err error.
+     */
+    void SetError(const Error& err)
+    {
+        std::lock_guard lock {mMutex};
+
+        mError = err;
+    }
+
     Error OnMonitoringReceived(const aos::monitoring::NodeMonitoringData& monitoring) override
     {
         std::lock_guard lock {mMutex};
@@ -29,7 +41,7 @@ public:
         mMonitoringData.push_back(monitoring);
         mCV.notify_all();
 
-        return ErrorEnum::eNone;
+        return mError;
     }
 
     Error WaitMonitoringData(const String& nodeID, const InstanceIdent& instanceIdent)
@@ -88,6 +100,7 @@ private:
     static constexpr auto cDefaultTimeout = std::chrono::seconds(1);
 
     std::vector<aos::monitoring::NodeMonitoringData> mMonitoringData;
+    Error                                            mError;
     mutable std::mutex                               mMutex;
     std::condition_variable                          mCV;
 };

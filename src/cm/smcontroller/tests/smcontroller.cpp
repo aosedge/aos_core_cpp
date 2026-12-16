@@ -112,6 +112,27 @@ protected:
     NiceMock<networkmanager::MockUpdateSubscriptionListener> mUpdateSubscriptionListener;
 };
 
+class SMControllerStartTest : public SMControllerTest {
+protected:
+    void SetUp() override { tests::utils::InitLog(); }
+
+    void TearDown() override { }
+
+    Error InitAndStart(const std::string& serverURL, bool insecure = true)
+    {
+        mConfig.mCMServerURL = serverURL;
+
+        if (auto err = mSMController.Init(mConfig, mCloudConnection, mCertProvider, mCertLoader, mX509Provider,
+                mBlobInfoProvider, mAlertsReceiver, mSMControllerSender, mLauncherSender, mMonitoringReceiver,
+                mInstanceStatusReceiver, mSMInfoReceiver, mNetworkProvider, mUpdateSubscriptionListener, insecure);
+            !err.IsNone()) {
+            return err;
+        }
+
+        return mSMController.Start();
+    }
+};
+
 /***********************************************************************************************************************
  * Tests
  **********************************************************************************************************************/
@@ -1122,6 +1143,480 @@ TEST_F(SMControllerTest, SubscribeInstanceNetworkUpdates_ListenerPushesUnitNetwo
 
     err = mSMInfoReceiver.WaitDisconnect(cMainNodeID);
     EXPECT_TRUE(err.IsNone()) << err.Message();
+}
+
+TEST_F(SMControllerTest, SyncNetworkState)
+{
+    SMClientStub client;
+
+    auto err = client.Init(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.Start(mConfig.mCMServerURL);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitSMInfo(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    servicemanager::v5::SyncNetworkStateRequest request;
+
+    request.set_node_id(cMainNodeID);
+
+    for (const auto& itemID : {"service1", "service2"}) {
+        auto* instance = request.add_instances();
+
+        instance->mutable_instance()->set_item_id(itemID);
+        instance->mutable_instance()->set_subject_id("subject1");
+        instance->set_network_id("network1");
+        instance->set_ip("172.17.0.2");
+
+        auto* rule = instance->add_firewall_rules();
+
+        rule->set_dst_ip("10.0.0.5");
+        rule->set_dst_port("8080");
+        rule->set_proto("tcp");
+        rule->set_src_ip("172.17.0.2");
+    }
+
+    // sync OK
+
+    servicemanager::v5::SyncNetworkStateResponse response;
+
+    err = client.SyncNetworkState(request, response);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    EXPECT_FALSE(response.has_error());
+    EXPECT_EQ(mNetworkProvider.mLastNodeID, String(cMainNodeID));
+    EXPECT_EQ(mNetworkProvider.mSyncInstancesCount, 2);
+
+    // network provider fails
+
+    mNetworkProvider.SetError(Error(ErrorEnum::eFailed, "sync failed"));
+
+    response.Clear();
+
+    err = client.SyncNetworkState(request, response);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    ASSERT_TRUE(response.has_error());
+    EXPECT_TRUE(common::pbconvert::ConvertFromProto(response.error()).Is(ErrorEnum::eFailed));
+
+    mNetworkProvider.SetError(ErrorEnum::eNone);
+    mNetworkProvider.mSyncInstancesCount = 0;
+
+    // too many firewall rules
+
+    auto tooManyRules = request;
+
+    for (size_t i = 0; i < cMaxNumFirewallRules; ++i) {
+        tooManyRules.mutable_instances(0)->add_firewall_rules()->set_proto("udp");
+    }
+
+    response.Clear();
+
+    err = client.SyncNetworkState(tooManyRules, response);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    ASSERT_TRUE(response.has_error());
+    EXPECT_TRUE(common::pbconvert::ConvertFromProto(response.error()).Is(ErrorEnum::eNoMemory));
+    EXPECT_EQ(mNetworkProvider.mSyncInstancesCount, 0);
+
+    // too many instances
+
+    auto tooManyInstances = request;
+
+    for (size_t i = 0; i < cMaxNumInstances; ++i) {
+        tooManyInstances.add_instances()->mutable_instance()->set_item_id("service");
+    }
+
+    response.Clear();
+
+    err = client.SyncNetworkState(tooManyInstances, response);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    ASSERT_TRUE(response.has_error());
+    EXPECT_TRUE(common::pbconvert::ConvertFromProto(response.error()).Is(ErrorEnum::eNoMemory));
+    EXPECT_EQ(mNetworkProvider.mSyncInstancesCount, 0);
+
+    err = client.Stop();
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitDisconnect(cMainNodeID);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+}
+
+TEST_F(SMControllerTest, NetworkUpdatesForNotSubscribedNodeAreDropped)
+{
+    std::promise<void> subscribed;
+
+    EXPECT_CALL(mUpdateSubscriptionListener, OnNodeSubscribed(String(cMainNodeID))).WillOnce(Invoke([&](const String&) {
+        subscribed.set_value();
+    }));
+
+    SMClientStub client;
+
+    auto err = client.Init(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.Start(mConfig.mCMServerURL);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitSMInfo(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.SubscribeInstanceNetworkUpdates();
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    ASSERT_EQ(subscribed.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    StaticArray<StaticString<cIDLen>, 1> networkIDs;
+    networkIDs.PushBack("network1");
+
+    aos::networkmanager::PendingFirewallUpdate update;
+    update.mInstanceIdent.mItemID = "serviceA";
+
+    // updates for not subscribed node are dropped
+    mSMController.OnPendingFirewallUpdate(cSecondaryNodeID, update);
+    mSMController.OnUnitNetworksUpdate(cSecondaryNodeID, networkIDs);
+
+    // update for subscribed node is delivered after the dropped ones
+    mSMController.OnUnitNetworksUpdate(cMainNodeID, networkIDs);
+
+    err = client.WaitUnitNetworksUpdate();
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    EXPECT_TRUE(client.GetReceivedUpdates().empty());
+    EXPECT_EQ(client.GetReceivedUnitNetworksUpdates().size(), 1);
+
+    err = client.Stop();
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitDisconnect(cMainNodeID);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+}
+
+TEST_F(SMControllerTest, RequestLogWithUnknownTypeFails)
+{
+    SMClientStub client;
+
+    auto err = client.Init(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.Start(mConfig.mCMServerURL);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitSMInfo(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    RequestLog log;
+
+    log.mCorrelationID = "unknown-log-id";
+    log.mLogType       = LogType(static_cast<LogTypeEnum>(100));
+    log.mFilter.mNodes.EmplaceBack(cMainNodeID);
+
+    err = mSMController.RequestLog(log);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotSupported)) << err.Message();
+
+    EXPECT_FALSE(mSMControllerSender.HasLog("unknown-log-id", 0));
+
+    err = client.Stop();
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitDisconnect(cMainNodeID);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+}
+
+TEST_F(SMControllerTest, InvalidSMMessagesAreSkipped)
+{
+    SMClientStub client;
+
+    auto err = client.Init(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.Start(mConfig.mCMServerURL);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitSMInfo(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    // message without payload
+    client.SendOutgoingMessage(servicemanager::v5::SMOutgoingMessages());
+
+    // response without request
+    {
+        servicemanager::v5::SMOutgoingMessages msg;
+
+        msg.mutable_node_config_status()->set_state("installed");
+        client.SendOutgoingMessage(msg);
+    }
+
+    // instance statuses with invalid state
+    {
+        servicemanager::v5::SMOutgoingMessages msg;
+
+        msg.mutable_update_instances_status()->add_instances()->set_state("invalid");
+        client.SendOutgoingMessage(msg);
+
+        msg.Clear();
+
+        msg.mutable_node_instances_status()->add_instances()->set_state("invalid");
+        client.SendOutgoingMessage(msg);
+    }
+
+    // too many node instance statuses
+    {
+        servicemanager::v5::SMOutgoingMessages msg;
+
+        for (size_t i = 0; i <= cMaxNumInstances; ++i) {
+            msg.mutable_node_instances_status()->add_instances()->set_state("active");
+        }
+
+        client.SendOutgoingMessage(msg);
+    }
+
+    // log with invalid status
+    {
+        servicemanager::v5::SMOutgoingMessages msg;
+
+        msg.mutable_log()->set_correlation_id("invalid-log-id");
+        msg.mutable_log()->set_status("invalid");
+        client.SendOutgoingMessage(msg);
+    }
+
+    // alert without type
+    {
+        servicemanager::v5::SMOutgoingMessages msg;
+
+        msg.mutable_alert();
+        client.SendOutgoingMessage(msg);
+    }
+
+    // valid message is processed after the invalid ones
+    err = client.SendSystemAlert("valid alert");
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mAlertsReceiver.WaitAlert(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    EXPECT_STREQ(mAlertsReceiver.GetLatestAlert(cMainNodeID).mMessage.CStr(), "valid alert");
+    EXPECT_FALSE(mSMControllerSender.HasLog("invalid-log-id", 0));
+
+    // sync requests still work after the unexpected response
+    NodeConfigStatus status;
+
+    err = mSMController.GetNodeConfigStatus(cMainNodeID, status);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.Stop();
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitDisconnect(cMainNodeID);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+}
+
+TEST_F(SMControllerTest, ReceiverErrorsAreSkipped)
+{
+    mSMInfoReceiver.SetError(ErrorEnum::eFailed);
+    mInstanceStatusReceiver.SetError(ErrorEnum::eFailed);
+    mSMControllerSender.SetError(ErrorEnum::eFailed);
+    mMonitoringReceiver.SetError(ErrorEnum::eFailed);
+    mAlertsReceiver.SetError(ErrorEnum::eFailed);
+
+    SMClientStub client;
+
+    auto err = client.Init(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.Start(mConfig.mCMServerURL);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitSMInfo(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    auto instanceIdent = CreateInstanceIdent("service1", "subject1", 0);
+
+    err = client.SendUpdateInstancesStatus(instanceIdent, InstanceStateEnum::eActive);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mInstanceStatusReceiver.WaitInstanceStatus(cMainNodeID, instanceIdent);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+
+    auto nodeInstanceIdent = CreateInstanceIdent("service2", "subject1", 0);
+
+    {
+        servicemanager::v5::SMOutgoingMessages msg;
+        auto*                                  status = msg.mutable_node_instances_status()->add_instances();
+
+        status->mutable_instance()->set_item_id(nodeInstanceIdent.mItemID.CStr());
+        status->mutable_instance()->set_subject_id(nodeInstanceIdent.mSubjectID.CStr());
+        status->set_state("active");
+
+        client.SendOutgoingMessage(msg);
+
+        msg.Clear();
+
+        msg.mutable_log()->set_correlation_id("log-id");
+        msg.mutable_log()->set_status("ok");
+
+        client.SendOutgoingMessage(msg);
+    }
+
+    err = mInstanceStatusReceiver.WaitInstanceStatus(cMainNodeID, nodeInstanceIdent);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMControllerSender.WaitLog("log-id", 0);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.SendInstantMonitoring(instanceIdent);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mMonitoringReceiver.WaitMonitoringData(cMainNodeID, instanceIdent);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.SendSystemAlert("alert");
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mAlertsReceiver.WaitAlert(cMainNodeID);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.Stop();
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitDisconnect(cMainNodeID);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+}
+
+TEST_F(SMControllerTest, InvalidSyncResponsesAreReported)
+{
+    SMClientStub client;
+
+    auto err = client.Init(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    client.SetNodeConfigState("invalid");
+    client.SetRunInstancesState("invalid");
+
+    err = client.Start(mConfig.mCMServerURL);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitSMInfo(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    NodeConfigStatus status;
+
+    err = mSMController.GetNodeConfigStatus(cMainNodeID, status);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << err.Message();
+
+    StaticArray<InstanceInfo, 1> instances;
+    InstanceInfo                 instance;
+
+    static_cast<InstanceIdent&>(instance) = CreateInstanceIdent("service1", "subject1", 0);
+    instances.PushBack(instance);
+
+    StaticArray<InstanceStatus, 1> statuses;
+
+    err = mSMController.RunInstances(cMainNodeID, instances, statuses);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << err.Message();
+
+    err = client.Stop();
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitDisconnect(cMainNodeID);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+}
+
+TEST_F(SMControllerStartTest, StartFailsOnEmptyServerURL)
+{
+    auto err = InitAndStart("");
+    EXPECT_TRUE(err.Is(ErrorEnum::eInvalidArgument)) << err.Message();
+
+    // not subscribed to cert changes
+    err = mSMController.Stop();
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << err.Message();
+}
+
+TEST_F(SMControllerStartTest, StartFailsOnInvalidServerURL)
+{
+    auto err = InitAndStart("unix:/nonexistent/aos_smcontroller_test/socket");
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << err.Message();
+
+    err = mSMController.Stop();
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << err.Message();
+}
+
+TEST_F(SMControllerStartTest, StartOnPortOnlyServerURL)
+{
+    auto err = InitAndStart(":8450");
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    SMClientStub client;
+
+    err = client.Init(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.Start("localhost:8450");
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitSMInfo(cMainNodeID);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.Stop();
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitDisconnect(cMainNodeID);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMController.Stop();
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+}
+
+TEST_F(SMControllerStartTest, StartFailsOnServerCertError)
+{
+    mCertProvider.SetGetCertKeyError(ErrorEnum::eNotFound);
+
+    auto err = InitAndStart("localhost:8451", false);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << err.Message();
+
+    err = mSMController.Stop();
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << err.Message();
+}
+
+TEST_F(SMControllerStartTest, StartFailsOnRootCertsError)
+{
+    // cert provider stub has no root certificates
+    auto err = InitAndStart("localhost:8452", false);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << err.Message();
+
+    err = mSMController.Stop();
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << err.Message();
+}
+
+TEST_F(SMControllerStartTest, StartFailsOnCertSubscribeError)
+{
+    mConfig.mCertStorage = "sm";
+    mCertProvider.SetSubscribeError(ErrorEnum::eFailed);
+
+    auto err = InitAndStart("localhost:8453");
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << err.Message();
+
+    // server is stopped, but there is no subscription to remove
+    err = mSMController.Stop();
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << err.Message();
+}
+
+TEST_F(SMControllerStartTest, StartAndStopFailOnCloudConnectionErrors)
+{
+    mCloudConnection.SetSubscribeError(ErrorEnum::eFailed);
+
+    auto err = InitAndStart("localhost:8454");
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << err.Message();
+
+    mCloudConnection.SetUnsubscribeError(ErrorEnum::eWrongState);
+
+    err = mSMController.Stop();
+    EXPECT_TRUE(err.Is(ErrorEnum::eWrongState)) << err.Message();
+
+    EXPECT_EQ(mCertProvider.GetListener(), nullptr);
 }
 
 } // namespace aos::cm::smcontroller

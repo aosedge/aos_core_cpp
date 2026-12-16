@@ -292,6 +292,49 @@ public:
         return ErrorEnum::eNone;
     }
 
+    Error SyncNetworkState(const servicemanager::v5::SyncNetworkStateRequest& request,
+        servicemanager::v5::SyncNetworkStateResponse&                         response)
+    {
+        std::lock_guard lock {mMutex};
+
+        if (!mNetworkStub) {
+            return AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "network stub not available"));
+        }
+
+        grpc::ClientContext context;
+        auto                status = mNetworkStub->SyncNetworkState(&context, request, &response);
+
+        if (!status.ok()) {
+            return AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, status.error_message().c_str()));
+        }
+
+        return ErrorEnum::eNone;
+    }
+
+    /**
+     * Sets state reported in node config status responses.
+     *
+     * @param state state.
+     */
+    void SetNodeConfigState(const std::string& state)
+    {
+        std::lock_guard lock {mMutex};
+
+        mNodeConfigState = state;
+    }
+
+    /**
+     * Sets instance state reported in run instances responses.
+     *
+     * @param state state.
+     */
+    void SetRunInstancesState(const std::string& state)
+    {
+        std::lock_guard lock {mMutex};
+
+        mRunInstancesState = state;
+    }
+
     Error SendUpdateInstancesStatus(const InstanceIdent& instanceIdent, InstanceState state)
     {
         std::lock_guard lock {mMutex};
@@ -478,7 +521,7 @@ private:
         auto*                                  status = outMsg.mutable_node_config_status();
 
         status->set_version("1.0.0");
-        status->set_state("installed");
+        status->set_state(mNodeConfigState);
 
         mStream->Write(outMsg);
     }
@@ -561,7 +604,7 @@ private:
             instanceStatus.mutable_instance()->CopyFrom(instance.instance());
             instanceStatus.set_runtime_id(instance.runtime_id());
             instanceStatus.set_manifest_digest(instance.manifest_digest());
-            instanceStatus.set_state("activating");
+            instanceStatus.set_state(mRunInstancesState);
 
             response->add_instances()->CopyFrom(instanceStatus);
             nodeStatus->add_instances()->CopyFrom(instanceStatus);
@@ -651,6 +694,8 @@ private:
     }
 
     std::string                                               mNodeID;
+    std::string                                               mNodeConfigState {"installed"};
+    std::string                                               mRunInstancesState {"activating"};
     std::atomic<bool>                                         mRunning;
     std::thread                                               mReadThread;
     std::thread                                               mNetworkUpdateThread;

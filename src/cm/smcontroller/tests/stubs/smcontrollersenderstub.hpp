@@ -22,6 +22,18 @@ namespace aos::cm::smcontroller {
  */
 class SenderStub : public SenderItf {
 public:
+    /**
+     * Sets error returned by the receive method.
+     *
+     * @param err error.
+     */
+    void SetError(const Error& err)
+    {
+        std::lock_guard lock {mMutex};
+
+        mError = err;
+    }
+
     Error SendLog(const PushLog& log) override
     {
         std::lock_guard lock {mMutex};
@@ -29,7 +41,7 @@ public:
         mLogs.push_back(log);
         mCV.notify_one();
 
-        return ErrorEnum::eNone;
+        return mError;
     }
 
     Error WaitLog(const String& correlationId, uint64_t part)
@@ -68,6 +80,7 @@ private:
     static constexpr auto cDefaultTimeout = std::chrono::seconds(1);
 
     std::vector<PushLog>    mLogs;
+    Error                   mError;
     mutable std::mutex      mMutex;
     std::condition_variable mCV;
 };

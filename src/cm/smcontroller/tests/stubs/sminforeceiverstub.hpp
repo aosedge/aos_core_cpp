@@ -23,6 +23,18 @@ namespace aos::cm::nodeinfoprovider {
  */
 class SMInfoReceiverStub : public SMInfoReceiverItf {
 public:
+    /**
+     * Sets error returned by the receive method.
+     *
+     * @param err error.
+     */
+    void SetError(const Error& err)
+    {
+        std::lock_guard lock {mMutex};
+
+        mError = err;
+    }
+
     void OnSMConnected(const String& nodeID) override
     {
         std::lock_guard lock {mMutex};
@@ -58,14 +70,14 @@ public:
                 existingInfo = info;
                 mCV.notify_all();
 
-                return ErrorEnum::eNone;
+                return mError;
             }
         }
 
         mSMInfos.push_back(info);
         mCV.notify_all();
 
-        return ErrorEnum::eNone;
+        return mError;
     }
 
     Error WaitConnect(const String& nodeID)
@@ -162,6 +174,7 @@ private:
 
     std::vector<std::string> mConnectedNodes;
     std::vector<SMInfo>      mSMInfos;
+    Error                    mError;
     mutable std::mutex       mMutex;
     std::condition_variable  mCV;
 };

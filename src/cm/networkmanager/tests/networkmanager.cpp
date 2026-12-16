@@ -2869,4 +2869,415 @@ TEST_F(CMUnitNetworksRemoveTimeoutTest, NoPushAfterStop)
     EXPECT_FALSE(WaitUpdates(1, 3 * cRemoveTimeout));
 }
 
+/***********************************************************************************************************************
+ * Error path tests
+ **********************************************************************************************************************/
+
+class CMNetworkManagerErrorTest : public CMNetworkManagerTest {
+protected:
+    void ExpectNetworkWithHost()
+    {
+        EXPECT_CALL(*mStorage, GetNetworks(_)).WillOnce(Invoke([](Array<Network>& networks) -> Error {
+            Network network;
+            network.mNetworkID = "network1";
+            network.mSubnet    = "172.17.0.0/16";
+            network.mVlanID    = 1000;
+            networks.PushBack(network);
+            return ErrorEnum::eNone;
+        }));
+
+        EXPECT_CALL(*mStorage, GetHosts(String("network1"), _))
+            .WillOnce(Invoke([](const String&, Array<Host>& hosts) -> Error {
+                Host host;
+                host.mNodeID = "node1";
+                host.mIP     = "172.17.0.1";
+                hosts.PushBack(host);
+                return ErrorEnum::eNone;
+            }));
+
+        EXPECT_CALL(*mStorage, GetInstances(_, _, _)).WillRepeatedly(Return(ErrorEnum::eNone));
+        EXPECT_CALL(*mDNSServer, GetIP()).WillRepeatedly(Return("8.8.8.8"));
+    }
+
+    static InstanceIdent MakeIdent(const char* itemID, uint64_t instance = 1)
+    {
+        InstanceIdent ident;
+
+        ident.mItemID    = itemID;
+        ident.mSubjectID = "subject1";
+        ident.mInstance  = instance;
+
+        return ident;
+    }
+
+    const String mNetworkID {"network1"};
+    const String mNodeID {"node1"};
+};
+
+TEST_F(CMNetworkManagerErrorTest, InitFailsIfGetNetworksFails)
+{
+    EXPECT_CALL(*mStorage, GetNetworks(_)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+
+    EXPECT_FALSE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+}
+
+TEST_F(CMNetworkManagerErrorTest, InitFailsIfGetHostsFails)
+{
+    EXPECT_CALL(*mStorage, GetNetworks(_)).WillOnce(Invoke([](Array<Network>& networks) -> Error {
+        Network network;
+        network.mNetworkID = "network1";
+        network.mSubnet    = "172.17.0.0/16";
+        networks.PushBack(network);
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(*mStorage, GetHosts(_, _)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+
+    EXPECT_FALSE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+}
+
+TEST_F(CMNetworkManagerErrorTest, InitFailsIfGetInstancesFails)
+{
+    EXPECT_CALL(*mStorage, GetNetworks(_)).WillOnce(Invoke([](Array<Network>& networks) -> Error {
+        Network network;
+        network.mNetworkID = "network1";
+        network.mSubnet    = "172.17.0.0/16";
+        networks.PushBack(network);
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(*mStorage, GetHosts(_, _)).WillOnce(Invoke([](const String&, Array<Host>& hosts) -> Error {
+        Host host;
+        host.mNodeID = "node1";
+        host.mIP     = "172.17.0.1";
+        hosts.PushBack(host);
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(*mStorage, GetInstances(_, _, _)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+
+    EXPECT_FALSE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+}
+
+TEST_F(CMNetworkManagerErrorTest, InitFailsIfGetPendingConnectionsFails)
+{
+    EXPECT_CALL(*mStorage, GetNetworks(_)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, GetAllPendingConnections(_)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+
+    EXPECT_FALSE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+}
+
+TEST_F(CMNetworkManagerErrorTest, StartWithoutRemoveTimeoutDoesNothing)
+{
+    EXPECT_CALL(*mStorage, GetNetworks(_)).WillOnce(Return(ErrorEnum::eNone));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    EXPECT_TRUE(mNetworkManager->Start().IsNone());
+    EXPECT_TRUE(mNetworkManager->Start().IsNone());
+    EXPECT_TRUE(mNetworkManager->Stop().IsNone());
+}
+
+TEST_F(CMNetworkManagerErrorTest, StartTwiceFails)
+{
+    EXPECT_CALL(*mStorage, GetNetworks(_)).WillOnce(Return(ErrorEnum::eNone));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer, nullptr, Time::cHours).IsNone());
+
+    ASSERT_TRUE(mNetworkManager->Start().IsNone());
+    EXPECT_TRUE(mNetworkManager->Start().Is(ErrorEnum::eWrongState));
+    EXPECT_TRUE(mNetworkManager->Stop().IsNone());
+}
+
+TEST_F(CMNetworkManagerErrorTest, AllocateFailsIfStorageAddInstanceFails)
+{
+    ExpectNetworkWithHost();
+
+    EXPECT_CALL(*mDNSServer, UpdateHostsFile(_)).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mDNSServer, Restart()).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, AddInstance(_))
+        .WillOnce(Return(Error(ErrorEnum::eFailed)))
+        .WillOnce(Return(ErrorEnum::eNone));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    UpdateItemNetworkParams   data;
+    InstanceNetworkAllocation result;
+
+    EXPECT_FALSE(
+        mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result).IsNone());
+
+    // The failed allocation is rolled back, so the instance can be allocated again.
+    EXPECT_TRUE(
+        mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result).IsNone());
+}
+
+TEST_F(CMNetworkManagerErrorTest, AllocateFailsIfDNSUpdateOrRestartFails)
+{
+    ExpectNetworkWithHost();
+
+    EXPECT_CALL(*mDNSServer, UpdateHostsFile(_))
+        .WillOnce(Return(Error(ErrorEnum::eFailed)))
+        .WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mDNSServer, Restart())
+        .WillOnce(Return(Error(ErrorEnum::eRuntime)))
+        .WillRepeatedly(Return(ErrorEnum::eNone));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    UpdateItemNetworkParams   data;
+    InstanceNetworkAllocation result;
+
+    EXPECT_TRUE(mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result)
+                    .Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result)
+                    .Is(ErrorEnum::eRuntime));
+}
+
+TEST_F(CMNetworkManagerErrorTest, AllocateFailsIfHostnameAlreadyUsed)
+{
+    ExpectNetworkWithHost();
+
+    EXPECT_CALL(*mDNSServer, UpdateHostsFile(_)).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mDNSServer, Restart()).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, AddInstance(_)).WillOnce(Return(ErrorEnum::eNone));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    UpdateItemNetworkParams data;
+
+    data.mHosts.PushBack("web");
+
+    InstanceNetworkAllocation result;
+
+    ASSERT_TRUE(
+        mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result).IsNone());
+
+    EXPECT_TRUE(mNetworkManager->AllocateInstanceNetwork(MakeIdent("service2"), mNetworkID, mNodeID, data, result)
+                    .Is(ErrorEnum::eAlreadyExist));
+}
+
+TEST_F(CMNetworkManagerErrorTest, AllocateFailsIfHostnameUpdateIsNotStored)
+{
+    ExpectNetworkWithHost();
+
+    // First allocation, update and the DNS restore after the failed hostname storing.
+    EXPECT_CALL(*mDNSServer, UpdateHostsFile(_))
+        .WillOnce(Return(ErrorEnum::eNone))
+        .WillOnce(Return(ErrorEnum::eNone))
+        .WillOnce(Return(Error(ErrorEnum::eFailed)));
+    EXPECT_CALL(*mDNSServer, Restart()).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, AddInstance(_)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, UpdateInstanceHosts(_, _)).WillOnce(Return(Error(ErrorEnum::eRuntime)));
+    EXPECT_CALL(*mStorage, RemovePendingConnections(_)).WillRepeatedly(Return(Error(ErrorEnum::eFailed)));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    UpdateItemNetworkParams   data;
+    InstanceNetworkAllocation result;
+
+    ASSERT_TRUE(
+        mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result).IsNone());
+
+    data.mHosts.PushBack("renamed");
+
+    // Hostnames are changed for the allocated instance: storing fails, the failed restore of DNS is only logged.
+    EXPECT_TRUE(mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result)
+                    .Is(ErrorEnum::eRuntime));
+}
+
+TEST_F(CMNetworkManagerErrorTest, ReallocateFailsIfDNSUpdateFails)
+{
+    ExpectNetworkWithHost();
+
+    EXPECT_CALL(*mDNSServer, UpdateHostsFile(_))
+        .WillOnce(Return(ErrorEnum::eNone))
+        .WillOnce(Return(Error(ErrorEnum::eFailed)));
+    EXPECT_CALL(*mDNSServer, Restart()).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, AddInstance(_)).WillOnce(Return(ErrorEnum::eNone));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    UpdateItemNetworkParams   data;
+    InstanceNetworkAllocation result;
+
+    ASSERT_TRUE(
+        mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result).IsNone());
+
+    EXPECT_TRUE(mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result)
+                    .Is(ErrorEnum::eFailed));
+}
+
+TEST_F(CMNetworkManagerErrorTest, ReallocateFailsOnInvalidAllowedConnection)
+{
+    ExpectNetworkWithHost();
+
+    EXPECT_CALL(*mDNSServer, UpdateHostsFile(_)).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mDNSServer, Restart()).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, AddInstance(_)).WillOnce(Return(ErrorEnum::eNone));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    UpdateItemNetworkParams   data;
+    InstanceNetworkAllocation result;
+
+    ASSERT_TRUE(
+        mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result).IsNone());
+
+    data.mAllowedConnections.PushBack("service2");
+
+    EXPECT_FALSE(
+        mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result).IsNone());
+}
+
+TEST_F(CMNetworkManagerErrorTest, AllocateKeepsInstanceIfStoringPendingConnectionFails)
+{
+    ExpectNetworkWithHost();
+
+    EXPECT_CALL(*mDNSServer, UpdateHostsFile(_)).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mDNSServer, Restart()).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, AddInstance(_)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, AddPendingConnection(_)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    UpdateItemNetworkParams data;
+
+    // The target is unknown, so the connection is kept pending.
+    data.mAllowedConnections.PushBack("unknown/8080/tcp");
+
+    InstanceNetworkAllocation result;
+
+    EXPECT_TRUE(
+        mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result).IsNone());
+    EXPECT_TRUE(result.mFirewallRules.IsEmpty());
+}
+
+TEST_F(CMNetworkManagerErrorTest, AllocateFailsOnInvalidExposedPorts)
+{
+    ExpectNetworkWithHost();
+
+    EXPECT_CALL(*mDNSServer, UpdateHostsFile(_)).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mDNSServer, Restart()).WillRepeatedly(Return(ErrorEnum::eNone));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    InstanceNetworkAllocation result;
+
+    for (const char* port : {"", "80-90/tcp", "abc/tcp", "80/tcp/extra/more"}) {
+        UpdateItemNetworkParams data;
+
+        data.mExposedPorts.PushBack(port);
+
+        EXPECT_FALSE(
+            mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result).IsNone())
+            << port;
+    }
+}
+
+TEST_F(CMNetworkManagerErrorTest, ReleaseInstanceFailsIfStorageRemoveFails)
+{
+    ExpectNetworkWithHost();
+
+    EXPECT_CALL(*mDNSServer, UpdateHostsFile(_)).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mDNSServer, Restart()).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, AddInstance(_)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, RemoveNetworkInstance(_)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+    EXPECT_CALL(*mStorage, RemovePendingConnections(_)).WillRepeatedly(Return(Error(ErrorEnum::eFailed)));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    UpdateItemNetworkParams   data;
+    InstanceNetworkAllocation result;
+
+    ASSERT_TRUE(
+        mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result).IsNone());
+
+    EXPECT_FALSE(mNetworkManager->ReleaseInstanceNetwork(MakeIdent("service1"), mNodeID).IsNone());
+}
+
+TEST_F(CMNetworkManagerErrorTest, ReleaseOfUnknownInstanceAndNodeIsHandled)
+{
+    ExpectNetworkWithHost();
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    EXPECT_TRUE(mNetworkManager->ReleaseInstanceNetwork(MakeIdent("unknown"), mNodeID).IsNone());
+    EXPECT_TRUE(mNetworkManager->ReleaseInstanceNetwork(MakeIdent("unknown"), "unknown-node").IsNone());
+    EXPECT_TRUE(mNetworkManager->ReleaseNodeNetwork("unknown-network", mNodeID).Is(ErrorEnum::eRuntime));
+    EXPECT_TRUE(mNetworkManager->ReleaseNodeNetwork(mNetworkID, "unknown-node").Is(ErrorEnum::eRuntime));
+}
+
+TEST_F(CMNetworkManagerErrorTest, ReleaseNodeFailsIfStorageFails)
+{
+    ExpectNetworkWithHost();
+
+    EXPECT_CALL(*mStorage, RemoveHost(_, _))
+        .WillOnce(Return(Error(ErrorEnum::eFailed)))
+        .WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, RemoveNetwork(_)).WillOnce(Return(Error(ErrorEnum::eRuntime)));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    EXPECT_FALSE(mNetworkManager->ReleaseNodeNetwork(mNetworkID, mNodeID).IsNone());
+    EXPECT_FALSE(mNetworkManager->ReleaseNodeNetwork(mNetworkID, mNodeID).IsNone());
+}
+
+TEST_F(CMNetworkManagerErrorTest, ReleaseNodeFailsIfInstanceRemovalFails)
+{
+    ExpectNetworkWithHost();
+
+    EXPECT_CALL(*mDNSServer, UpdateHostsFile(_)).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mDNSServer, Restart()).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, AddInstance(_)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, RemoveNetworkInstance(_)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    UpdateItemNetworkParams   data;
+    InstanceNetworkAllocation result;
+
+    ASSERT_TRUE(
+        mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result).IsNone());
+
+    EXPECT_FALSE(mNetworkManager->ReleaseNodeNetwork(mNetworkID, mNodeID).IsNone());
+}
+
+TEST_F(CMNetworkManagerErrorTest, SyncNetworkStateToleratesFailedStaleInstanceRelease)
+{
+    ExpectNetworkWithHost();
+
+    EXPECT_CALL(*mDNSServer, UpdateHostsFile(_)).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mDNSServer, Restart()).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, AddInstance(_)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(*mStorage, RemoveNetworkInstance(_)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    UpdateItemNetworkParams   data;
+    InstanceNetworkAllocation result;
+
+    ASSERT_TRUE(
+        mNetworkManager->AllocateInstanceNetwork(MakeIdent("service1"), mNetworkID, mNodeID, data, result).IsNone());
+
+    StaticArray<InstanceNetworkStateInfo, cMaxNumInstances> smState;
+
+    EXPECT_TRUE(mNetworkManager->SyncNetworkState(mNodeID, smState).IsNone());
+}
+
+TEST_F(CMNetworkManagerErrorTest, GetNodeNetworkParamsFailsIfNoIPAvailable)
+{
+    EXPECT_CALL(*mStorage, GetNetworks(_)).WillOnce(Invoke([](Array<Network>& networks) -> Error {
+        Network network;
+        network.mNetworkID = "network1";
+        network.mSubnet    = "172.17.0.0/30";
+        networks.PushBack(network);
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(*mStorage, GetHosts(_, _)).WillOnce(Return(ErrorEnum::eNone));
+
+    ASSERT_TRUE(mNetworkManager->Init(*mStorage, *mRandom, *mDNSServer).IsNone());
+
+    NetworkParams result;
+
+    EXPECT_FALSE(mNetworkManager->GetNodeNetworkParams(mNetworkID, "node1", result).IsNone());
+}
+
 } // namespace aos::cm::networkmanager
