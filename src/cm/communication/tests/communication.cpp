@@ -5,6 +5,8 @@
  */
 
 #include <atomic>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <mutex>
 #include <regex>
@@ -61,6 +63,9 @@ constexpr auto cDiscoveryServerURL  = "https://localhost:3344";
 constexpr auto cWebSocketServiceURL = "wss://localhost:3345";
 constexpr auto cCloudServerPort     = 3345;
 constexpr auto cCertificate         = "online";
+constexpr auto cTestDir             = "/tmp/aos_test/cm_communication";
+constexpr auto cMessageTxn          = "fb6e8461-2601-4f9a-8957-7ab4e52f304c";
+constexpr auto cMessageHeader       = R"(^\{"header":\{"version":7,"systemId":"test_system_id","createdAt":"[^"]+",)";
 
 /***********************************************************************************************************************
  * Mocks
@@ -130,6 +135,23 @@ std::string CreateDiscoveryResponse(
     return common::utils::Stringify(*responseJSON);
 }
 
+std::string CreateCloudMessage(const std::string& txn, const std::string& data)
+{
+    return R"({"header":{"version":7,"systemId":"test_system_id","txn":")" + txn + R"("},"data":)" + data + "}";
+}
+
+std::regex CreateAckRegex(const std::string& txn)
+{
+    return std::regex(std::string(cMessageHeader) + R"("txn":")" + txn + R"("\},"data":\{"messageType":"ack"\}\}$)");
+}
+
+std::string ReadFile(const std::string& path)
+{
+    std::ifstream file(path);
+
+    return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+}
+
 } // namespace
 
 /***********************************************************************************************************************
@@ -150,6 +172,8 @@ public:
     void SetUp() override
     {
         tests::utils::InitLog();
+
+        std::filesystem::remove_all(cTestDir);
 
         mConfig.mServiceDiscoveryURL      = cDiscoveryServerURL;
         mConfig.mCloudResponseWaitTimeout = Time::cSeconds * 5;
@@ -203,6 +227,9 @@ public:
         StopHTTPServer();
 
         WebSocketRequestHandler::SetIgnoreCloseFrame(false);
+        UnauthorizedRequestHandler::SetRejectWebSocket(false);
+
+        std::filesystem::remove_all(cTestDir);
     }
 
     void StartHTTPServer()
@@ -1693,6 +1720,689 @@ TEST_F(CMCommunicationTest, StopDoesNotWaitForReconnectDelay)
         << "Stop() waits for the reconnect delay";
 
     err = stop.get();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(CMCommunicationTest, InitFailsOnInvalidServiceDiscoveryURL)
+{
+    mConfig.mServiceDiscoveryURL = "https://localhost:invalid_port";
+
+    auto err = mCommunication.Init(mConfig, mCurrentNodeInfoProviderMock, mIdentProviderMock, mCertProviderStub,
+        mCertLoader, mCryptoProvider, mCryptoHelper, mUUIDProvider, mUpdateManagerMock, mStateHandlerMock,
+        mLogProviderMock, mEnvVarHandlerMock, mCertHandlerMock, mProvisioningMock, mRootCertsMock);
+    EXPECT_FALSE(err.IsNone());
+}
+
+TEST_F(CMCommunicationTest, StartFailsOnSystemInfoError)
+{
+    InitAndSubscribe();
+
+    EXPECT_CALL(mIdentProviderMock, GetSystemInfo).WillOnce(Return(ErrorEnum::eFailed));
+
+    auto err = mCommunication.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << tests::utils::ErrorToStr(err);
+
+    err = mCommunication.Stop();
+    EXPECT_TRUE(err.Is(ErrorEnum::eWrongState)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(CMCommunicationTest, StartFailsOnNodeInfoError)
+{
+    InitAndSubscribe();
+
+    EXPECT_CALL(mCurrentNodeInfoProviderMock, GetCurrentNodeInfo).WillOnce(Return(ErrorEnum::eNotFound));
+
+    auto err = mCommunication.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(err);
+
+    err = mCommunication.Stop();
+    EXPECT_TRUE(err.Is(ErrorEnum::eWrongState)) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(CMCommunicationTest, StartTwiceReturnsWrongState)
+{
+    SubscribeAndWaitConnected();
+
+    EXPECT_TRUE(mCommunication.IsConnected());
+
+    auto err = mCommunication.Start();
+    EXPECT_TRUE(err.Is(ErrorEnum::eWrongState)) << tests::utils::ErrorToStr(err);
+
+    err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_FALSE(mCommunication.IsConnected());
+}
+
+TEST_F(CMCommunicationTest, SendFailsIfNotStartedOrNoUUID)
+{
+    InitAndSubscribe();
+
+    // Important messages are enqueued before start, but the txn UUID can't be generated.
+
+    EXPECT_TRUE(mCommunication.SendAlerts(*std::make_unique<Alerts>()).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(
+        mCommunication.SendOverrideEnvsStatuses(*std::make_unique<OverrideEnvVarsStatuses>()).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(mCommunication.SendLog(*std::make_unique<PushLog>()).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(mCommunication.SendStateRequest(*std::make_unique<StateRequest>()).Is(ErrorEnum::eFailed));
+
+    auto blobInfo = std::make_unique<BlobInfo>();
+
+    EXPECT_TRUE(mCommunication.GetBlobInfo("sha256:digest", *blobInfo).Is(ErrorEnum::eFailed));
+
+    // Not important messages are rejected before start.
+
+    EXPECT_TRUE(mCommunication.SendMonitoring(*std::make_unique<Monitoring>()).Is(ErrorEnum::eWrongState));
+    EXPECT_TRUE(mCommunication.SendNewState(*std::make_unique<NewState>()).Is(ErrorEnum::eWrongState));
+    EXPECT_TRUE(mCommunication.SendUnitStatus(*std::make_unique<UnitStatus>()).Is(ErrorEnum::eWrongState));
+    EXPECT_TRUE(
+        mCommunication.SendUnitRootCertificates(*std::make_unique<UnitRootCertificates>()).Is(ErrorEnum::eWrongState));
+}
+
+TEST_F(CMCommunicationTest, SendUnitStatus)
+{
+    const auto cExpectedMessage = std::regex(std::string(cMessageHeader)
+        + R"("txn":"fb6e8461-2601-4f9a-8957-7ab4e52f304c"\},)"
+          R"("data":\{"messageType":"unitStatus",.*"isDeltaInfo":true.*\}\}$)");
+
+    SubscribeAndWaitConnected();
+
+    mUUIDProvider.SetUUID(cMessageTxn);
+
+    auto unitStatus          = std::make_unique<UnitStatus>();
+    unitStatus->mIsDeltaInfo = true;
+
+    auto err = mCommunication.SendUnitStatus(*unitStatus);
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    const auto cReceivedMessage = mCloudReceivedMessages.Pop().value_or("");
+    EXPECT_TRUE(std::regex_match(cReceivedMessage, cExpectedMessage)) << "Received message: " << cReceivedMessage;
+
+    err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(CMCommunicationTest, SendUnitRootCertificates)
+{
+    const auto cExpectedMessage = std::regex(std::string(cMessageHeader)
+        + R"("txn":"fb6e8461-2601-4f9a-8957-7ab4e52f304c"\},)"
+          R"("data":\{"messageType":"unitRootCertificates","isPartial":true,)"
+          R"("nodeCertificates":\[\{"node":\{"codename":"node1"\},"sha256Fingerprints":\["fingerprint"\]\}\]\}\}$)");
+
+    SubscribeAndWaitConnected();
+
+    mUUIDProvider.SetUUID(cMessageTxn);
+
+    auto certificates        = std::make_unique<UnitRootCertificates>();
+    certificates->mIsPartial = true;
+
+    ASSERT_TRUE(certificates->mNodeCertificates.EmplaceBack().IsNone());
+    certificates->mNodeCertificates.Back().mNodeID = "node1";
+    ASSERT_TRUE(certificates->mNodeCertificates.Back().mSHA256Fingerprints.EmplaceBack("fingerprint").IsNone());
+
+    auto err = mCommunication.SendUnitRootCertificates(*certificates);
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    const auto cReceivedMessage = mCloudReceivedMessages.Pop().value_or("");
+    EXPECT_TRUE(std::regex_match(cReceivedMessage, cExpectedMessage)) << "Received message: " << cReceivedMessage;
+
+    err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(CMCommunicationTest, ReceivedMessagesAreAckedWhenHandlersFail)
+{
+    const std::vector<std::pair<std::string, std::string>> cMessages = {
+        {"txn-desired-status", R"({"messageType":"desiredStatus","correlationId":"id"})"},
+        {"txn-request-log",
+            R"({"messageType":"requestLog","correlationId":"logID","logType":"systemLog","filter":{}})"},
+        {"txn-override-env-vars", R"({"messageType":"overrideEnvVars","correlationId":"id","items":[]})"},
+        {"txn-root-certs", R"({"messageType":"desiredUnitRootCertificates","nodeCertificates":[]})"},
+        {"txn-state-acceptance",
+            R"({"messageType":"stateAcceptance","item":{"id":"itemID"},"subject":{"id":"subjectID"},)"
+            R"("instance":0,"checksum":"00","result":"rejected","reason":"test"})"},
+        {"txn-update-state",
+            R"({"messageType":"updateState","item":{"id":"itemID"},"subject":{"id":"subjectID"},)"
+            R"("instance":0,"stateChecksum":"00","state":"state"})"},
+    };
+
+    SubscribeAndWaitConnected();
+
+    std::vector<std::promise<void>> handled(cMessages.size());
+
+    auto setHandled = [&handled](size_t index) {
+        return [&handled, index](const auto&) {
+            handled[index].set_value();
+
+            return Error(ErrorEnum::eFailed);
+        };
+    };
+
+    EXPECT_CALL(mUpdateManagerMock, ProcessDesiredStatus).WillOnce(Invoke(setHandled(0)));
+    EXPECT_CALL(mLogProviderMock, RequestLog).WillOnce(Invoke([&handled](const RequestLog& log) {
+        EXPECT_STREQ(log.mCorrelationID.CStr(), "logID");
+        EXPECT_EQ(log.mLogType.GetValue(), LogTypeEnum::eSystemLog);
+
+        handled[1].set_value();
+
+        return Error(ErrorEnum::eFailed);
+    }));
+    EXPECT_CALL(mEnvVarHandlerMock, OverrideEnvVars).WillOnce(Invoke(setHandled(2)));
+    EXPECT_CALL(mRootCertsMock, ProcessDesiredRootCertificates).WillOnce(Invoke(setHandled(3)));
+    EXPECT_CALL(mStateHandlerMock, AcceptState).WillOnce(Invoke([&handled](const StateAcceptance& state) {
+        EXPECT_EQ(state.mResult.GetValue(), StateResultEnum::eRejected);
+
+        handled[4].set_value();
+
+        return Error(ErrorEnum::eFailed);
+    }));
+    EXPECT_CALL(mStateHandlerMock, UpdateState).WillOnce(Invoke(setHandled(5)));
+
+    for (const auto& [txn, data] : cMessages) {
+        mCloudSendMessageQueue.Push(CreateCloudMessage(txn, data));
+    }
+
+    for (auto& promise : handled) {
+        EXPECT_EQ(promise.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    }
+
+    // Messages are handled in parallel: collect acks and check each message is acked once.
+    std::vector<std::string> acks;
+
+    for (size_t i = 0; i < cMessages.size(); ++i) {
+        acks.push_back(mCloudReceivedMessages.Pop(std::chrono::seconds(5)).value_or(""));
+    }
+
+    for (const auto& [txn, data] : cMessages) {
+        const auto cRegex = CreateAckRegex(txn);
+
+        EXPECT_EQ(std::count_if(acks.begin(), acks.end(),
+                      [&cRegex](const std::string& ack) { return std::regex_match(ack, cRegex); }),
+            1)
+            << "Ack not received for txn: " << txn;
+    }
+
+    auto err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(CMCommunicationTest, InvalidMessagesAreNotHandled)
+{
+    constexpr auto cValidTxn = "txn-valid";
+    const auto     cMessages = std::vector<std::string> {
+        // malformed JSON
+        R"({"header": )",
+        // missing header
+        R"({"data":{"messageType":"desiredStatus"}})",
+        // missing data
+        R"({"header":{"version":7,"systemId":"test_system_id","txn":"txn-no-data"}})",
+        // wrong protocol version
+        R"({"header":{"version":6,"systemId":"test_system_id","txn":"txn-version"},)"
+            R"("data":{"messageType":"desiredStatus"}})",
+        // wrong system ID
+        R"({"header":{"version":7,"systemId":"other_system_id","txn":"txn-system-id"},)"
+            R"("data":{"messageType":"desiredStatus"}})",
+        // unknown message type
+        CreateCloudMessage("txn-unknown-type", R"({"messageType":"unknownMessageType"})"),
+        // message type which is not expected from the cloud
+        CreateCloudMessage("txn-unexpected-type", R"({"messageType":"alerts"})"),
+        // invalid content of known message types
+        CreateCloudMessage("txn-nack", R"({"messageType":"nack","retryAfter":"invalid"})"),
+        CreateCloudMessage("txn-blob-urls", R"({"messageType":"blobUrls","items":"invalid"})"),
+        CreateCloudMessage("txn-desired-status", R"({"messageType":"desiredStatus","nodes":"invalid"})"),
+        CreateCloudMessage("txn-request-log", R"({"messageType":"requestLog","logType":"systemLog"})"),
+        CreateCloudMessage("txn-state-acceptance", R"({"messageType":"stateAcceptance","result":"invalid"})"),
+        CreateCloudMessage("txn-update-state", R"({"messageType":"updateState","stateChecksum":"invalid hex"})"),
+        CreateCloudMessage("txn-root-certs", R"({"messageType":"desiredUnitRootCertificates","nodeCertificates":1})"),
+        CreateCloudMessage("txn-renew", R"({"messageType":"renewCertificatesNotification"})"),
+        CreateCloudMessage("txn-issued", R"({"messageType":"issuedUnitCertificates","certificates":1})"),
+        CreateCloudMessage("txn-env-vars", R"({"messageType":"overrideEnvVars","items":1})"),
+        CreateCloudMessage("txn-start-prov", R"({"messageType":"startProvisioningRequest"})"),
+        CreateCloudMessage("txn-finish-prov", R"({"messageType":"finishProvisioningRequest"})"),
+        CreateCloudMessage("txn-deprov", R"({"messageType":"deprovisioningRequest"})"),
+    };
+
+    SubscribeAndWaitConnected();
+
+    std::promise<void> handled;
+
+    EXPECT_CALL(mUpdateManagerMock, ProcessDesiredStatus).WillOnce(Invoke([&handled](const DesiredStatus&) {
+        handled.set_value();
+
+        return ErrorEnum::eNone;
+    }));
+
+    for (const auto& message : cMessages) {
+        mCloudSendMessageQueue.Push(message);
+    }
+
+    mCloudSendMessageQueue.Push(CreateCloudMessage(cValidTxn, R"({"messageType":"desiredStatus"})"));
+
+    ASSERT_EQ(handled.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    // Only the valid message is acked.
+
+    const auto cReceivedMessage = mCloudReceivedMessages.Pop(std::chrono::seconds(5)).value_or("");
+    EXPECT_TRUE(std::regex_match(cReceivedMessage, CreateAckRegex(cValidTxn)))
+        << "Received message: " << cReceivedMessage;
+
+    auto err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    const auto cUnexpectedMessage = mCloudReceivedMessages.Pop(std::chrono::milliseconds(100));
+    EXPECT_FALSE(cUnexpectedMessage.has_value()) << "Unexpected message: " << cUnexpectedMessage.value();
+}
+
+TEST_F(CMCommunicationTest, NackedMessageIsResent)
+{
+    const auto cExpectedMessage = std::regex(std::string(cMessageHeader)
+        + R"("txn":"fb6e8461-2601-4f9a-8957-7ab4e52f304c"\},)"
+          R"("data":\{"messageType":"alerts","correlationId":"id","items":\[\]\}\}$)");
+
+    SubscribeAndWaitConnected();
+
+    mUUIDProvider.SetUUID(cMessageTxn);
+
+    auto alerts            = std::make_unique<Alerts>();
+    alerts->mCorrelationID = "id";
+
+    auto err = mCommunication.SendAlerts(*alerts);
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    auto message = mCloudReceivedMessages.Pop(std::chrono::seconds(5)).value_or("");
+    EXPECT_TRUE(std::regex_match(message, cExpectedMessage)) << "Received message: " << message;
+
+    mCloudSendMessageQueue.Push(CreateCloudMessage(cMessageTxn, R"({"messageType":"nack","retryAfter":0})"));
+
+    // The message is resent on nack before the response wait timeout (5 seconds) expires.
+    message = mCloudReceivedMessages.Pop(std::chrono::seconds(3)).value_or("");
+    EXPECT_TRUE(std::regex_match(message, cExpectedMessage)) << "Received message: " << message;
+
+    mCloudSendMessageQueue.Push(CreateCloudMessage(cMessageTxn, R"({"messageType":"ack"})"));
+
+    err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(CMCommunicationTest, PingIsAnsweredWithPong)
+{
+    SubscribeAndWaitConnected();
+
+    mCloudSendMessageQueue.Push(cPingRequest);
+
+    const auto cReceivedMessage = mCloudReceivedMessages.Pop(std::chrono::seconds(5)).value_or("");
+    EXPECT_EQ(cReceivedMessage, std::string(cPongPrefix) + cPingPayload);
+
+    auto err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(CMCommunicationTest, CloudMessagesAreLogged)
+{
+    const auto cLogFile = std::string(cTestDir) + "/log/cloud.log";
+
+    mConfig.mCloudMessageLog = cLogFile;
+
+    SubscribeAndWaitConnected();
+
+    mUUIDProvider.SetUUID(cMessageTxn);
+
+    auto err = mCommunication.SendAlerts(*std::make_unique<Alerts>());
+    EXPECT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_TRUE(mCloudReceivedMessages.Pop(std::chrono::seconds(5)).has_value());
+
+    std::promise<void> handled;
+
+    EXPECT_CALL(mUpdateManagerMock, ProcessDesiredStatus).WillOnce(Invoke([&handled](const DesiredStatus&) {
+        handled.set_value();
+
+        return ErrorEnum::eNone;
+    }));
+
+    mCloudSendMessageQueue.Push(CreateCloudMessage("txn-desired-status", R"({"messageType":"desiredStatus"})"));
+
+    EXPECT_EQ(handled.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    const auto cLog = ReadFile(cLogFile);
+
+    EXPECT_TRUE(std::regex_search(cLog, std::regex(R"(TX: \{"header":.*"messageType":"alerts")"))) << "Log: " << cLog;
+    EXPECT_TRUE(std::regex_search(cLog, std::regex(R"(RX: \{"header":.*"txn":"txn-desired-status")")))
+        << "Log: " << cLog;
+}
+
+TEST_F(CMCommunicationTest, ConnectsIfCloudMessageLogCantBeOpened)
+{
+    ASSERT_TRUE(std::filesystem::create_directories(cTestDir));
+
+    // directory can't be opened as a log file
+    mConfig.mCloudMessageLog = cTestDir;
+
+    SubscribeAndWaitConnected();
+
+    auto err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_TRUE(std::filesystem::is_directory(cTestDir));
+}
+
+TEST_F(CMCommunicationTest, ConnectsWithOverriddenServiceDiscoveryURL)
+{
+    mConfig.mOverrideServiceDiscoveryURL = cDiscoveryServerURL;
+
+    SubscribeAndWaitConnected();
+
+    const auto cRequest = mDiscoveryReceivedMessages.Pop().value_or("");
+    EXPECT_NE(cRequest.find(R"("systemId":"test_system_id")"), std::string::npos) << "Request: " << cRequest;
+
+    auto err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(CMCommunicationTest, NotConnectedOnDiscoveryError)
+{
+    // discovery server answers with no content
+    ASSERT_TRUE(mDiscoverySendMessages.Pop().has_value());
+
+    InitAndSubscribe();
+
+    auto err = mCommunication.Start();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    const auto cRequest = mDiscoveryReceivedMessages.Pop(std::chrono::seconds(5)).value_or("");
+    EXPECT_NE(cRequest.find(R"("systemId":"test_system_id")"), std::string::npos) << "Request: " << cRequest;
+
+    err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_TRUE(
+        mConnectionSubscriberStub.WaitEvent(cConnectedEvent, std::chrono::milliseconds(0)).Is(ErrorEnum::eTimeout));
+    EXPECT_FALSE(mCommunication.IsConnected());
+}
+
+TEST_F(CMCommunicationTest, NotConnectedOnEmptyConnectionInfo)
+{
+    ASSERT_TRUE(mDiscoverySendMessages.Pop().has_value());
+    mDiscoverySendMessages.Push(CreateDiscoveryResponse({}));
+
+    InitAndSubscribe();
+
+    auto err = mCommunication.Start();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_TRUE(mDiscoveryReceivedMessages.Pop(std::chrono::seconds(5)).has_value());
+
+    err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_TRUE(
+        mConnectionSubscriberStub.WaitEvent(cConnectedEvent, std::chrono::milliseconds(0)).Is(ErrorEnum::eTimeout));
+}
+
+TEST_F(CMCommunicationTest, NotConnectedIfCloudRejectsAuthToken)
+{
+    auto response = Poco::makeShared<Poco::JSON::Object>();
+
+    response->set("nextRequestDelay", 30);
+    response->set("authToken", "token");
+    response->set("connectionInfo", Poco::makeShared<Poco::JSON::Array>());
+    response->getArray("connectionInfo")->add(cWebSocketServiceURL);
+
+    ASSERT_TRUE(mDiscoverySendMessages.Pop().has_value());
+    mDiscoverySendMessages.Push(common::utils::Stringify(*response));
+
+    UnauthorizedRequestHandler::SetRejectWebSocket(true);
+
+    InitAndSubscribe();
+
+    auto err = mCommunication.Start();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    const auto cRequest = mCloudReceivedMessages.Pop(std::chrono::seconds(5)).value_or("");
+    EXPECT_EQ(cRequest, std::string(cUnauthorizedPrefix) + "Bearer token");
+
+    err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_TRUE(
+        mConnectionSubscriberStub.WaitEvent(cConnectedEvent, std::chrono::milliseconds(0)).Is(ErrorEnum::eTimeout));
+}
+
+TEST_F(CMCommunicationTest, StartProvisioningErrors)
+{
+    const std::string cRequest
+        = R"({"correlationId":"%s","messageType":"startProvisioningRequest","node":{"codename":"nodeID"},)"
+          R"("password":"Passw0rd!"})";
+
+    auto createRequest = [cRequest](const std::string& correlationID) {
+        return std::regex_replace(cRequest, std::regex("%s"), correlationID);
+    };
+
+    auto expectErrorResponse = [this](const std::string& correlationID, const std::string& expected) {
+        EXPECT_TRUE(mCloudReceivedMessages.Pop(std::chrono::seconds(5)).has_value()) << "Ack expected";
+
+        const auto cResponse = mCloudReceivedMessages.Pop(std::chrono::seconds(5)).value_or("");
+        EXPECT_TRUE(std::regex_search(cResponse,
+            std::regex(R"("messageType":"startProvisioningResponse","correlationId":")" + correlationID
+                + R"(","node":\{"codename":"nodeID"\},"errorInfo":\{.*\},"csrs":\[)" + expected + R"(\]\}\}$)")))
+            << "Response: " << cResponse;
+    };
+
+    SubscribeAndWaitConnected();
+
+    mUUIDProvider.SetUUID(cMessageTxn);
+
+    // start provisioning fails
+
+    EXPECT_CALL(mProvisioningMock, StartProvisioning).WillOnce(Return(ErrorEnum::eFailed));
+
+    mCloudSendMessageQueue.Push(CreateCloudMessage("txn1", createRequest("start-failed")));
+    expectErrorResponse("start-failed", "");
+
+    // get storage IDs fails
+
+    EXPECT_CALL(mProvisioningMock, StartProvisioning).WillRepeatedly(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mProvisioningMock, GetCertKeyStorageIDs).WillOnce(Return(ErrorEnum::eNotFound));
+
+    mCloudSendMessageQueue.Push(CreateCloudMessage("txn2", createRequest("storage-ids-failed")));
+    expectErrorResponse("storage-ids-failed", "");
+
+    // unknown cert type
+
+    EXPECT_CALL(mProvisioningMock, GetCertKeyStorageIDs).WillOnce(Invoke([](const auto&, auto& storageIDs) {
+        storageIDs.EmplaceBack("invalid");
+
+        return ErrorEnum::eNone;
+    }));
+
+    mCloudSendMessageQueue.Push(CreateCloudMessage("txn3", createRequest("unknown-type")));
+    expectErrorResponse("unknown-type", R"(\{"type":"[^"]*","csr":""\})");
+
+    // create key fails
+
+    EXPECT_CALL(mProvisioningMock, GetCertKeyStorageIDs).WillOnce(Invoke([](const auto&, auto& storageIDs) {
+        storageIDs.EmplaceBack("iam");
+
+        return ErrorEnum::eNone;
+    }));
+    EXPECT_CALL(mCertHandlerMock, CreateKey).WillOnce(Return(ErrorEnum::eFailed));
+
+    mCloudSendMessageQueue.Push(CreateCloudMessage("txn4", createRequest("create-key-failed")));
+    expectErrorResponse("create-key-failed", R"(\{"type":"iam","csr":""\})");
+
+    auto err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(CMCommunicationTest, FinishProvisioningErrors)
+{
+    const std::string cRequest
+        = R"({"correlationId":"%s","messageType":"finishProvisioningRequest","node":{"codename":"nodeID"},)"
+          R"("certificates":[{"type":"iam","chain":"iamChain"}],"password":"Passw0rd!"})";
+
+    auto createRequest = [cRequest](const std::string& correlationID) {
+        return std::regex_replace(cRequest, std::regex("%s"), correlationID);
+    };
+
+    auto expectErrorResponse = [this](const std::string& correlationID) {
+        EXPECT_TRUE(mCloudReceivedMessages.Pop(std::chrono::seconds(5)).has_value()) << "Ack expected";
+
+        const auto cResponse = mCloudReceivedMessages.Pop(std::chrono::seconds(5)).value_or("");
+        EXPECT_TRUE(std::regex_search(cResponse,
+            std::regex(R"("messageType":"finishProvisioningResponse","correlationId":")" + correlationID
+                + R"(","node":\{"codename":"nodeID"\},"errorInfo":\{.*\}\}\}$)")))
+            << "Response: " << cResponse;
+    };
+
+    SubscribeAndWaitConnected();
+
+    mUUIDProvider.SetUUID(cMessageTxn);
+
+    // apply cert fails
+
+    EXPECT_CALL(mCertHandlerMock, ApplyCert(String("nodeID"), String("iam"), String("iamChain"), _))
+        .WillOnce(Return(ErrorEnum::eFailed))
+        .WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mProvisioningMock, FinishProvisioning).Times(1).WillOnce(Return(ErrorEnum::eFailed));
+
+    mCloudSendMessageQueue.Push(CreateCloudMessage("txn1", createRequest("apply-failed")));
+    expectErrorResponse("apply-failed");
+
+    // finish provisioning fails
+
+    mCloudSendMessageQueue.Push(CreateCloudMessage("txn2", createRequest("finish-failed")));
+    expectErrorResponse("finish-failed");
+
+    auto err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(CMCommunicationTest, DeprovisioningError)
+{
+    constexpr auto cRequest
+        = R"({"correlationId":"deprov-failed","messageType":"deprovisioningRequest","node":{"codename":"nodeID"},)"
+          R"("password":"Passw0rd!"})";
+
+    SubscribeAndWaitConnected();
+
+    mUUIDProvider.SetUUID(cMessageTxn);
+
+    EXPECT_CALL(mProvisioningMock, Deprovision).WillOnce(Return(ErrorEnum::eFailed));
+
+    mCloudSendMessageQueue.Push(CreateCloudMessage("txn1", cRequest));
+
+    EXPECT_TRUE(mCloudReceivedMessages.Pop(std::chrono::seconds(5)).has_value()) << "Ack expected";
+
+    const auto cResponse = mCloudReceivedMessages.Pop(std::chrono::seconds(5)).value_or("");
+    EXPECT_TRUE(std::regex_search(cResponse,
+        std::regex(R"("messageType":"deprovisioningResponse","correlationId":"deprov-failed",)"
+                   R"("node":\{"codename":"nodeID"\},"errorInfo":\{.*\}\}\}$)")))
+        << "Response: " << cResponse;
+
+    auto err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+}
+
+TEST_F(CMCommunicationTest, RenewCertsNotificationErrors)
+{
+    constexpr auto cCert0 = R"({"type":"iam","node":{"codename":"node0"},"serial":"serial_0"})";
+    constexpr auto cCert1 = R"({"type":"iam","node":{"codename":"node1"},"serial":"serial_1"})";
+    constexpr auto cSecrets
+        = R"("unitSecrets":{"version":"v1.0.0","nodes":[{"node":{"codename":"node0"},"secret":"secret0"}]})";
+
+    const std::vector<std::pair<std::string, std::string>> cMessages = {
+        // no certificates to renew
+        {"txn-empty",
+            std::string(R"({"messageType":"renewCertificatesNotification","certificates":[],)") + cSecrets + "}"},
+        // create key fails
+        {"txn-create-key",
+            std::string(R"({"messageType":"renewCertificatesNotification","certificates":[)") + cCert0 + "]," + cSecrets
+                + "}"},
+        // no secret for node1
+        {"txn-no-secret",
+            std::string(R"({"messageType":"renewCertificatesNotification","certificates":[)") + cCert1 + "]," + cSecrets
+                + "}"},
+    };
+
+    SubscribeAndWaitConnected();
+
+    mUUIDProvider.SetUUID(cMessageTxn);
+
+    EXPECT_CALL(mCertHandlerMock, CreateKey(String("node0"), String("iam"), _, String("secret0"), _))
+        .WillOnce(Return(ErrorEnum::eFailed));
+
+    for (const auto& [txn, data] : cMessages) {
+        mCloudSendMessageQueue.Push(CreateCloudMessage(txn, data));
+
+        // only ack is sent, no issue unit certificates request
+        const auto cAck = mCloudReceivedMessages.Pop(std::chrono::seconds(5)).value_or("");
+        EXPECT_TRUE(std::regex_match(cAck, CreateAckRegex(txn))) << "Received message: " << cAck;
+    }
+
+    auto err = mCommunication.Stop();
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    const auto cUnexpectedMessage = mCloudReceivedMessages.Pop(std::chrono::milliseconds(100));
+    EXPECT_FALSE(cUnexpectedMessage.has_value()) << "Unexpected message: " << cUnexpectedMessage.value();
+}
+
+TEST_F(CMCommunicationTest, IssuedUnitCertsErrors)
+{
+    constexpr auto cIssuedCerts          = R"({"messageType":"issuedUnitCertificates","certificates":[)"
+                                           R"({"type":"iam","node":{"codename":"node0"},"certificateChain":"chain"},)"
+                                           R"({"type":"sm","node":{"codename":"node1"},"certificateChain":"chain"},)"
+                                           R"({"type":"iam","node":{"codename":"node1"},"certificateChain":"chain"},)"
+                                           R"({"type":"cm","node":{"codename":"node1"},"certificateChain":"chain"},)"
+                                           R"({"type":"cm","node":{"codename":"node0"},"certificateChain":"chain"}]})";
+    const auto     cExpectedConfirmation = std::regex(std::string(cMessageHeader)
+            + R"("txn":"fb6e8461-2601-4f9a-8957-7ab4e52f304c"\},)"
+                  R"("data":\{"messageType":"installUnitCertificatesConfirmation","certificates":\[)"
+                  R"(\{"type":"sm","node":\{"codename":"node1"\},"serial":"","errorInfo":\{.*\}\},)"
+                  R"(\{"type":"cm","node":\{"codename":"node1"\},"serial":"01"\},)"
+                  R"(\{"type":"iam","node":\{"codename":"node1"\},"serial":"02"\},)"
+                  R"(\{"type":"cm","node":\{"codename":"node0"\},"serial":"03"\},)"
+                  R"(\{"type":"iam","node":\{"codename":"node0"\},"serial":"04"\}\]\}\}$)");
+
+    SubscribeAndWaitConnected();
+
+    mUUIDProvider.SetUUID(cMessageTxn);
+
+    // no certificates: only ack is sent
+
+    mCloudSendMessageQueue.Push(
+        CreateCloudMessage("txn-empty", R"({"messageType":"issuedUnitCertificates","certificates":[]})"));
+
+    auto message = mCloudReceivedMessages.Pop(std::chrono::seconds(5)).value_or("");
+    EXPECT_TRUE(std::regex_match(message, CreateAckRegex("txn-empty"))) << "Received message: " << message;
+
+    // first apply fails, error is reported in confirmation
+
+    uint8_t applyCount = 0;
+
+    EXPECT_CALL(mCertHandlerMock, ApplyCert)
+        .Times(5)
+        .WillRepeatedly(Invoke([&applyCount](const String&, const String&, const String&, CertInfo& certInfo) {
+            if (applyCount++ == 0) {
+                return Error(ErrorEnum::eFailed);
+            }
+
+            certInfo.mSerial.PushBack(applyCount - 1);
+
+            return Error(ErrorEnum::eNone);
+        }));
+
+    mCloudSendMessageQueue.Push(CreateCloudMessage("txn-certs", cIssuedCerts));
+
+    message = mCloudReceivedMessages.Pop(std::chrono::seconds(5)).value_or("");
+    EXPECT_TRUE(std::regex_match(message, CreateAckRegex("txn-certs"))) << "Received message: " << message;
+
+    message = mCloudReceivedMessages.Pop(std::chrono::seconds(5)).value_or("");
+    EXPECT_TRUE(std::regex_match(message, cExpectedConfirmation)) << "Received message: " << message;
+
+    auto err = mCommunication.Stop();
     ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
 }
 
