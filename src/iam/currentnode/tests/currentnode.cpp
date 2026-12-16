@@ -19,6 +19,7 @@
 #include <core/iam/tests/mocks/nodeidprovidermock.hpp>
 
 #include <iam/currentnode/currentnodehandler.hpp>
+#include <iam/currentnode/systeminfo.hpp>
 
 using namespace testing;
 
@@ -561,6 +562,223 @@ TEST_F(CurrentNodeTest, ObserversAreNotifiedOnStateChange)
 
     err = handler.SetConnected(false);
     EXPECT_TRUE(err.IsNone()) << "SetConnected should succeed, err=" << err.Message();
+}
+
+TEST_F(CurrentNodeTest, InitFailsIfOSIsTooLong)
+{
+    auto config = CreateConfig();
+    config.mOS  = std::string(cOSTypeLen + 1, 'a');
+
+    CurrentNodeHandler handler;
+
+    auto err = InitHandler(handler, config);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << "Init should return no memory error, err = " << err.Message();
+}
+
+TEST_F(CurrentNodeTest, InitFailsIfOSVersionIsTooLong)
+{
+    auto config       = CreateConfig();
+    config.mOSVersion = std::string(cVersionLen + 1, '1');
+
+    CurrentNodeHandler handler;
+
+    auto err = InitHandler(handler, config);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << "Init should return no memory error, err = " << err.Message();
+}
+
+TEST_F(CurrentNodeTest, InitFailsIfArchitectureIsTooLong)
+{
+    auto config          = CreateConfig();
+    config.mArchitecture = std::string(cCPUArchLen + 1, 'a');
+
+    CurrentNodeHandler handler;
+
+    auto err = InitHandler(handler, config);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << "Init should return no memory error, err = " << err.Message();
+}
+
+TEST_F(CurrentNodeTest, InitFailsIfArchitectureVariantIsTooLong)
+{
+    auto config                 = CreateConfig();
+    config.mArchitectureVariant = std::string(cCPUVariantLen + 1, 'v');
+
+    CurrentNodeHandler handler;
+
+    auto err = InitHandler(handler, config);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << "Init should return no memory error, err = " << err.Message();
+}
+
+TEST_F(CurrentNodeTest, InitFailsIfTooManyCPUs)
+{
+    std::ofstream cpuInfoFile(cCPUInfoPath, std::ios::trunc);
+
+    for (size_t i = 0; i < cMaxNumCPUs + 1; ++i) {
+        cpuInfoFile << "processor\t: " << i << "\nphysical id\t: " << i << "\n\n";
+    }
+
+    cpuInfoFile.close();
+
+    CurrentNodeHandler handler;
+
+    auto err = InitHandler(handler);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << "Init should return no memory error, err = " << err.Message();
+}
+
+TEST_F(CurrentNodeTest, InitFailsIfTooManyPartitions)
+{
+    auto config = CreateConfig();
+
+    config.mPartitions.clear();
+
+    for (size_t i = 0; i < cMaxNumPartitions + 1; ++i) {
+        config.mPartitions.push_back({"name" + std::to_string(i), {}, TEST_TMP_DIR});
+    }
+
+    CurrentNodeHandler handler;
+
+    auto err = InitHandler(handler, config);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << "Init should return no memory error, err = " << err.Message();
+}
+
+TEST_F(CurrentNodeTest, InitFailsIfPartitionNameIsTooLong)
+{
+    auto config = CreateConfig();
+
+    config.mPartitions = {{std::string(cPartitionNameLen + 1, 'n'), {}, TEST_TMP_DIR}};
+
+    CurrentNodeHandler handler;
+
+    auto err = InitHandler(handler, config);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << "Init should return no memory error, err = " << err.Message();
+}
+
+TEST_F(CurrentNodeTest, InitFailsIfPartitionPathIsTooLong)
+{
+    auto config = CreateConfig();
+
+    config.mPartitions = {{"name", {}, std::string(cFilePathLen + 1, 'p')}};
+
+    CurrentNodeHandler handler;
+
+    auto err = InitHandler(handler, config);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << "Init should return no memory error, err = " << err.Message();
+}
+
+TEST_F(CurrentNodeTest, InitFailsIfTooManyPartitionTypes)
+{
+    auto config = CreateConfig();
+
+    std::vector<std::string> types;
+
+    for (size_t i = 0; i < cMaxNumPartitionTypes + 1; ++i) {
+        types.push_back("type" + std::to_string(i));
+    }
+
+    config.mPartitions = {{"name", types, TEST_TMP_DIR}};
+
+    CurrentNodeHandler handler;
+
+    auto err = InitHandler(handler, config);
+    EXPECT_TRUE(err.Is(ErrorEnum::eNoMemory)) << "Init should return no memory error, err = " << err.Message();
+}
+
+TEST_F(CurrentNodeTest, InitSetsPartitionTotalSize)
+{
+    auto config = CreateConfig();
+
+    config.mPartitions = {{"name", {"type1", "type2"}, TEST_TMP_DIR}};
+
+    CurrentNodeHandler handler;
+
+    ASSERT_TRUE(InitHandler(handler, config).IsNone());
+
+    NodeInfo nodeInfo;
+
+    ASSERT_TRUE(handler.GetCurrentNodeInfo(nodeInfo).IsNone());
+
+    ASSERT_EQ(nodeInfo.mPartitions.Size(), 1);
+    EXPECT_GT(nodeInfo.mPartitions[0].mTotalSize, 0);
+    EXPECT_EQ(nodeInfo.mPartitions[0].mTypes.Size(), 2);
+}
+
+TEST_F(CurrentNodeTest, InitSetsErrorStateIfProvisioningStateFileIsInvalid)
+{
+    {
+        std::ofstream stateFile(cProvisioningStatePath, std::ios::trunc);
+        stateFile << "invalid-state";
+    }
+
+    CurrentNodeHandler handler;
+
+    ASSERT_TRUE(InitHandler(handler).IsNone());
+
+    NodeInfo nodeInfo;
+
+    ASSERT_TRUE(handler.GetCurrentNodeInfo(nodeInfo).IsNone());
+
+    EXPECT_EQ(nodeInfo.mState, NodeStateEnum::eError);
+    EXPECT_FALSE(nodeInfo.mError.IsNone());
+}
+
+TEST_F(CurrentNodeTest, SetStateFailsIfProvisioningStateFileCannotBeWritten)
+{
+    auto config                   = CreateConfig();
+    config.mProvisioningStatePath = TEST_TMP_DIR "/not-existing-dir/provisioning-state";
+
+    CurrentNodeHandler handler;
+
+    ASSERT_TRUE(InitHandler(handler, config).IsNone());
+
+    EXPECT_TRUE(handler.SetState(NodeStateEnum::eProvisioned).Is(ErrorEnum::eNotFound));
+
+    NodeInfo nodeInfo;
+
+    ASSERT_TRUE(handler.GetCurrentNodeInfo(nodeInfo).IsNone());
+    EXPECT_EQ(nodeInfo.mState, NodeStateEnum::eUnprovisioned);
+}
+
+TEST_F(CurrentNodeTest, GetMemTotalSkipsOtherLines)
+{
+    std::ofstream memInfoFile(cMemInfoPath, std::ios::trunc);
+    memInfoFile << "not a key value line\nMemFree:        1024 kB\nMemTotal:       2048 kB\n";
+    memInfoFile.close();
+
+    auto [memTotal, err] = utils::GetMemTotal(cMemInfoPath);
+
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+    EXPECT_EQ(memTotal, 2048 * 1024);
+}
+
+TEST_F(CurrentNodeTest, GetMemTotalFailsOnInvalidValue)
+{
+    std::ofstream memInfoFile(cMemInfoPath, std::ios::trunc);
+    memInfoFile << "MemTotal:       invalid kB\n";
+    memInfoFile.close();
+
+    auto [memTotal, err] = utils::GetMemTotal(cMemInfoPath);
+
+    EXPECT_FALSE(err.IsNone());
+    EXPECT_EQ(memTotal, 0);
+}
+
+TEST_F(CurrentNodeTest, GetMemTotalFailsIfFileNotFound)
+{
+    auto [memTotal, err] = utils::GetMemTotal(TEST_TMP_DIR "/no-such-file");
+
+    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound));
+}
+
+TEST_F(CurrentNodeTest, GetMountFSTotalSize)
+{
+    auto [size, err] = utils::GetMountFSTotalSize(TEST_TMP_DIR);
+
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+    EXPECT_GT(size, 0);
+
+    Tie(size, err) = utils::GetMountFSTotalSize(TEST_TMP_DIR "/no-such-path");
+
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed));
+    EXPECT_EQ(size, 0);
 }
 
 } // namespace aos::iam::currentnode

@@ -129,4 +129,43 @@ TEST_F(IdentHandlerTest, UnknownModule)
     EXPECT_THROW(InitializeIdentModule(config, mCryptoProvider), common::utils::AosException);
 }
 
+TEST_F(IdentHandlerTest, NoneModuleReturnsNullptr)
+{
+    config::IdentifierConfig config;
+
+    config.mPlugin = "none";
+
+    EXPECT_EQ(InitializeIdentModule(config, mCryptoProvider), nullptr);
+}
+
+TEST_F(IdentHandlerTest, VisModuleIsCurrentlyDisabled)
+{
+    config::IdentifierConfig config;
+
+    config.mPlugin = "visidentifier";
+
+    // VISIdentifier is disabled in InitializeIdentModule, so no module is created.
+    EXPECT_EQ(InitializeIdentModule(config, mCryptoProvider), nullptr);
+}
+
+TEST_F(IdentHandlerTest, FileIdentifierModuleInvalidParamsThrows)
+{
+    config::IdentifierConfig config;
+
+    config.mPlugin = "fileidentifier";
+    config.mParams = std::string("not-an-object");
+
+    EXPECT_THROW(InitializeIdentModule(config, mCryptoProvider), common::utils::AosException);
+}
+
+TEST_F(IdentHandlerTest, FileIdentifierModuleInitFailsThrows)
+{
+    auto config = CreateFileIdentifierConfig();
+
+    // Unit model file does not exist.
+    std::filesystem::remove(cFileIdentifierRoot / "unitModelPath");
+
+    EXPECT_THROW(InitializeIdentModule(config, mCryptoProvider), common::utils::AosException);
+}
+
 } // namespace aos::iam::identhandler
