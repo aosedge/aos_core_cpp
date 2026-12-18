@@ -2,6 +2,8 @@
 
 COMMAND="$1"
 
+# Called before IAM starts in the provisioning mode. Clearing the PKCS11 storage removes the node state stored there.
+# The /var/aos/.unprovisioned marker is kept: it is removed by IAM when the provisioning is finished.
 clear_disks() {
     echo "Restore unprovisioned state and remove PKCS11 storage"
 
@@ -31,8 +33,11 @@ deprovision_async() {
         echo "Remove IAM DB from workdirs" | systemd-cat
         rm /var/aos/workdirs/iam -rf
 
-        echo "Restore unprovisioned flag" | systemd-cat
-        rm /var/aos/.provisionstate -f
+        # The marker is created by IAM when the node state is changed. Create it here as well to make sure that the
+        # node starts in the provisioning mode, where the PKCS11 storage with the node state is cleared.
+        echo "Set unprovisioned marker" | systemd-cat
+        touch /var/aos/.unprovisioned
+        sync
 
         systemctl start aos.target
     } > /dev/null 2>&1 &

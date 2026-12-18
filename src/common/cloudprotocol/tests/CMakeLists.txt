@@ -23,7 +23,6 @@ set(SOURCES
     envvars.cpp
     log.cpp
     monitoring.cpp
-    provisioning.cpp
     servicediscovery.cpp
     state.cpp
     status.cpp

@@ -2,7 +2,7 @@
 Description=AosCore Message Proxy
 Wants=network-online.target aos-iam.service
 After=network-online.target aos-iam.service
-ConditionPathExists=/var/aos/.provisionstate
+ConditionPathExists=!/var/aos/.unprovisioned
 PartOf=aos.target
 
 [Service]

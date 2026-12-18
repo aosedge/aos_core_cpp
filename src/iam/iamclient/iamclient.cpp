@@ -210,7 +210,20 @@ Error IAMClient::ProcessFinishProvisioning(const iamanager::v7::FinishProvisioni
         return SendMessage(outgoingMsg);
     }
 
-    err = mCurrentNodeHandler->SetState(NodeStateEnum::eProvisioned);
+    StaticString<cIDLen> systemID;
+
+    err = mProvisionManager->GetSystemID(systemID);
+    if (!err.IsNone()) {
+        common::pbconvert::SetErrorInfo(err, response);
+
+        return SendMessage(outgoingMsg);
+    }
+
+    const NodeState state = systemID.IsEmpty() ? NodeStateEnum::eProvisioned : NodeStateEnum::eAttached;
+
+    LOG_INF() << "Provisioning finished" << Log::Field("state", state) << Log::Field("systemID", systemID);
+
+    err = mCurrentNodeHandler->SetState(state);
 
     common::pbconvert::SetErrorInfo(err, response);
 
@@ -224,7 +237,7 @@ Error IAMClient::ProcessDeprovision(const iamanager::v7::DeprovisionRequest& req
     iamanager::v7::IAMOutgoingMessages outgoingMsg;
     auto&                              response = *outgoingMsg.mutable_deprovision_response();
 
-    auto err = CheckCurrentNodeState({{NodeStateEnum::eProvisioned, NodeStateEnum::ePaused}});
+    auto err = CheckCurrentNodeState({{NodeStateEnum::eProvisioned, NodeStateEnum::eAttached, NodeStateEnum::ePaused}});
     if (!err.IsNone()) {
         LOG_ERR() << "Can't deprovision: wrong node state";
 
@@ -256,7 +269,7 @@ Error IAMClient::ProcessPauseNode(const iamanager::v7::PauseNodeRequest& request
     iamanager::v7::IAMOutgoingMessages outgoingMsg;
     auto&                              response = *outgoingMsg.mutable_pause_node_response();
 
-    auto err = CheckCurrentNodeState({{NodeStateEnum::eProvisioned}});
+    auto err = CheckCurrentNodeState({{NodeStateEnum::eAttached}});
     if (!err.IsNone()) {
         LOG_ERR() << "Can't pause node: wrong node state";
 
@@ -300,7 +313,7 @@ Error IAMClient::ProcessResumeNode(const iamanager::v7::ResumeNodeRequest& reque
         return SendMessage(outgoingMsg);
     }
 
-    err = mCurrentNodeHandler->SetState(NodeStateEnum::eProvisioned);
+    err = mCurrentNodeHandler->SetState(NodeStateEnum::eAttached);
     if (!err.IsNone()) {
         common::pbconvert::SetErrorInfo(err, response);
 

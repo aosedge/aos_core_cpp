@@ -19,7 +19,6 @@ set(SOURCES
     certificateservice.cpp
     nodesservice.cpp
     permservice.cpp
-    provisioningservice.cpp
     publiccertservice.cpp
     publiccurrentnodeservice.cpp
     publicidentityservice.cpp

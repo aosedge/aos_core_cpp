@@ -339,6 +339,17 @@ EOF
     systemctl restart dnsmasq
 }
 
+# A new node starts in the provisioning mode, which requires the unprovisioned marker. The marker is created on the
+# first install only: creating it on a provisioned node resets the node.
+init_unprovisioned_marker() {
+    if systemctl is-enabled --quiet aos-iam.service 2>/dev/null; then
+        return
+    fi
+
+    mkdir -p /var/aos
+    touch /var/aos/.unprovisioned
+}
+
 run_install() {
     print_next_step "Install AosCore"
 
@@ -363,6 +374,9 @@ run_install() {
 
     # set up dnsmasq (dummy interface, IGNORE_RESOLVCONF, aos-dnsmasq.conf)
     setup_dnsmasq "$install_prefix"
+
+    # create unprovisioned marker on the first install
+    init_unprovisioned_marker
 
     # enable systemd units if any were installed
     enable_units "$install_prefix"

@@ -36,7 +36,13 @@ void DesiredNodeStateInfoFromJson(const common::utils::CaseInsensitiveObjectWrap
     err = node.mNodeID.Assign(identity.mCodename->c_str());
     AOS_ERROR_CHECK_AND_THROW(err, "can't parse nodeID");
 
-    err = node.mState.FromString(json.GetValue<std::string>("state").c_str());
+    auto state = json.GetValue<std::string>("state");
+
+    if (state == "provisioned") {
+        state = "attached";
+    }
+
+    err = node.mState.FromString(state.c_str());
     AOS_ERROR_CHECK_AND_THROW(err, "can't parse state");
 }
 

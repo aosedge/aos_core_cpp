@@ -29,6 +29,7 @@ public:
             "NodeInfo": {
                 "CPUInfoPath": "/proc/cpuinfo",
                 "MemInfoPath": "/proc/meminfo",
+                "UnprovisionedMarkerPath": "/var/aos/test-unprovisioned",
                 "NodeType": "NodeType",
                 "NodeName": "NodeName",
                 "Architecture": "NodeArchitecture",
@@ -150,6 +151,7 @@ TEST_F(ConfigTest, ParseConfig)
 
     EXPECT_EQ(config.mNodeInfo.mNodeType, "NodeType");
     EXPECT_EQ(config.mNodeInfo.mNodeName, "NodeName");
+    EXPECT_EQ(config.mNodeInfo.mUnprovisionedMarkerPath, "/var/aos/test-unprovisioned");
     EXPECT_EQ(config.mNodeInfo.mArchitecture, "NodeArchitecture");
     EXPECT_EQ(config.mNodeInfo.mArchitectureVariant, "NodeArchitectureVariant");
     EXPECT_EQ(config.mNodeInfo.mOS, "NodeOS");
@@ -261,6 +263,7 @@ TEST_F(ConfigTest, ParseConfigWithoutEnablePermissionsHandler)
     EXPECT_TRUE(config.mEnablePermissionsHandler);
     EXPECT_EQ(config.mHWID.mPlugin, "filehwinfoprovider");
     EXPECT_TRUE(config.mHWID.mParams.isEmpty());
+    EXPECT_EQ(config.mNodeInfo.mUnprovisionedMarkerPath, "/var/aos/.unprovisioned");
 }
 
 TEST_F(ConfigTest, ParseConfigWithPermissionsHandlerDisabled)

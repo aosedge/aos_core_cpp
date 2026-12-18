@@ -30,11 +30,11 @@ namespace {
  * Constants
  **********************************************************************************************************************/
 
-constexpr auto cDefaultCPUInfoPath            = "/proc/cpuinfo";
-constexpr auto cDefaultMemInfoPath            = "/proc/meminfo";
-constexpr auto cDefaultProvisioningStatusPath = "/var/aos/.provisionstate";
-constexpr auto cDefaultHWIDPlugin             = "filehwinfoprovider";
-constexpr auto cDefaultHWIDPath               = "/etc/machine-id";
+constexpr auto cDefaultCPUInfoPath             = "/proc/cpuinfo";
+constexpr auto cDefaultMemInfoPath             = "/proc/meminfo";
+constexpr auto cDefaultUnprovisionedMarkerPath = "/var/aos/.unprovisioned";
+constexpr auto cDefaultHWIDPlugin              = "filehwinfoprovider";
+constexpr auto cDefaultHWIDPath                = "/etc/machine-id";
 
 /***********************************************************************************************************************
  * Static
@@ -89,8 +89,8 @@ NodeInfoConfig ParseNodeInfoConfig(const common::utils::CaseInsensitiveObjectWra
 {
     NodeInfoConfig nodeInfoConfig {};
 
-    nodeInfoConfig.mProvisioningStatePath
-        = object.GetValue<std::string>("provisioningStatePath", cDefaultProvisioningStatusPath);
+    nodeInfoConfig.mUnprovisionedMarkerPath
+        = object.GetValue<std::string>("unprovisionedMarkerPath", cDefaultUnprovisionedMarkerPath);
     nodeInfoConfig.mCPUInfoPath         = object.GetValue<std::string>("cpuInfoPath", cDefaultCPUInfoPath);
     nodeInfoConfig.mMemInfoPath         = object.GetValue<std::string>("memInfoPath", cDefaultMemInfoPath);
     nodeInfoConfig.mNodeName            = object.GetValue<std::string>("nodeName");

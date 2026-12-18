@@ -8,6 +8,7 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sys/utsname.h>
 #include <thread>
 
@@ -16,6 +17,7 @@
 
 #include <core/common/tests/mocks/currentnodeinfoprovidermock.hpp>
 #include <core/common/tests/utils/log.hpp>
+#include <core/iam/tests/mocks/certhandlermock.hpp>
 #include <core/iam/tests/mocks/nodeidprovidermock.hpp>
 
 #include <iam/currentnode/currentnodehandler.hpp>
@@ -32,9 +34,10 @@ namespace {
 
 #define TEST_TMP_DIR "test-tmp"
 
-const std::string cProvisioningStatePath = TEST_TMP_DIR "/provisioning-state";
-const std::string cCPUInfoPath           = TEST_TMP_DIR "/cpuinfo";
-const std::string cMemInfoPath           = TEST_TMP_DIR "/meminfo";
+const std::string cMarkerPath  = TEST_TMP_DIR "/unprovisioned";
+const std::string cCPUInfoPath = TEST_TMP_DIR "/cpuinfo";
+const std::string cMemInfoPath = TEST_TMP_DIR "/meminfo";
+constexpr auto    cStorageID   = "iam";
 const std::array  cPartitionsInfoConfig {iam::config::PartitionInfoConfig {"Name1", {"Type1"}, ""}};
 constexpr auto    cNodeID                      = "node-id";
 constexpr auto    cCPUInfoFileContent          = R"(processor	: 0
@@ -83,13 +86,13 @@ iam::config::NodeInfoConfig CreateConfig()
 {
     iam::config::NodeInfoConfig config;
 
-    config.mProvisioningStatePath = cProvisioningStatePath;
-    config.mCPUInfoPath           = cCPUInfoPath;
-    config.mMemInfoPath           = cMemInfoPath;
-    config.mNodeName              = "node-name";
-    config.mMaxDMIPS              = 1000;
-    config.mOS                    = "testOS";
-    config.mOSVersion             = "1.0";
+    config.mUnprovisionedMarkerPath = cMarkerPath;
+    config.mCPUInfoPath             = cCPUInfoPath;
+    config.mMemInfoPath             = cMemInfoPath;
+    config.mNodeName                = "node-name";
+    config.mMaxDMIPS                = 1000;
+    config.mOS                      = "testOS";
+    config.mOSVersion               = "1.0";
 
     config.mAttrs      = {{"attr1", "value1"}, {"attr2", "value2"}};
     config.mPartitions = {cPartitionsInfoConfig.cbegin(), cPartitionsInfoConfig.cend()};
@@ -97,45 +100,20 @@ iam::config::NodeInfoConfig CreateConfig()
     return config;
 }
 
-void SetStateFile(NodeState state)
+void SetMarker(bool exists)
 {
-    if (state == NodeStateEnum::eUnprovisioned) {
-        std::filesystem::remove(cProvisioningStatePath);
+    if (exists) {
+        std::ofstream file(cMarkerPath);
 
         return;
     }
 
-    std::ofstream file(cProvisioningStatePath);
-
-    if (!file.is_open()) {
-        throw std::runtime_error("Failed to create provisioning state file by path: " + cProvisioningStatePath);
-    }
-
-    file << state.ToString().CStr();
-
-    file.close();
+    std::filesystem::remove(cMarkerPath);
 }
 
-RetWithError<NodeState> GetStateFromFile()
+bool MarkerExists()
 {
-    std::ifstream file(cProvisioningStatePath);
-
-    if (!file.is_open()) {
-        return NodeState(NodeStateEnum::eUnprovisioned);
-    }
-
-    std::string stateStr;
-
-    file >> stateStr;
-    file.close();
-
-    NodeState state;
-
-    if (auto err = state.FromString(stateStr.c_str()); !err.IsNone()) {
-        return {state, AOS_ERROR_WRAP(err)};
-    }
-
-    return state;
+    return std::filesystem::exists(cMarkerPath);
 }
 
 std::string GetCPUArch()
@@ -179,16 +157,62 @@ protected:
         ON_CALL(mNodeIDProvider, GetNodeID).WillByDefault(Invoke([](String& nodeID) {
             return nodeID.Assign(cNodeID);
         }));
+
+        ON_CALL(mHSMDataStorage, GetHSMData)
+            .WillByDefault(Invoke([this](const String& storageID, const String&, String& value) -> Error {
+                EXPECT_EQ(storageID, String(cStorageID));
+
+                if (!mGetHSMDataError.IsNone()) {
+                    return mGetHSMDataError;
+                }
+
+                if (!mStoredState.has_value()) {
+                    return ErrorEnum::eNotFound;
+                }
+
+                return value.Assign(mStoredState->c_str());
+            }));
+
+        ON_CALL(mHSMDataStorage, SetHSMData)
+            .WillByDefault(Invoke([this](const String& storageID, const String&, const String& value) -> Error {
+                EXPECT_EQ(storageID, String(cStorageID));
+
+                mStoredState = value.CStr();
+
+                return ErrorEnum::eNone;
+            }));
+
+        ON_CALL(mHSMDataStorage, RemoveHSMData)
+            .WillByDefault(Invoke([this](const String& storageID, const String&) -> Error {
+                EXPECT_EQ(storageID, String(cStorageID));
+
+                mStoredState.reset();
+
+                return ErrorEnum::eNone;
+            }));
+
+        // unprovisioned node by default
+        SetMarker(true);
     }
 
     void TearDown() override { std::filesystem::remove_all(TEST_TMP_DIR); }
 
     Error InitHandler(CurrentNodeHandler& handler, const iam::config::NodeInfoConfig& config = CreateConfig())
     {
-        return handler.Init(config, mNodeIDProvider);
+        return handler.Init(config, mNodeIDProvider, mHSMDataStorage, cStorageID);
     }
 
-    NiceMock<NodeIDProviderMock> mNodeIDProvider;
+    void SetStoredState(NodeState state)
+    {
+        SetMarker(false);
+
+        mStoredState = state.ToString().CStr();
+    }
+
+    NiceMock<NodeIDProviderMock>              mNodeIDProvider;
+    NiceMock<certhandler::HSMDataStorageMock> mHSMDataStorage;
+    std::optional<std::string>                mStoredState;
+    Error                                     mGetHSMDataError;
 };
 
 TEST_F(CurrentNodeTest, InitFailsWithEmptyNodeConfigStruct)
@@ -374,7 +398,7 @@ TEST_F(CurrentNodeTest, GetCurrentNodeInfoSucceeds)
     ASSERT_EQ(nodeInfo.mCPUs.Size(), 3) << "Invalid number of CPUs";
 }
 
-TEST_F(CurrentNodeTest, GetCurrentNodeInfoReadsProvisioningStateFromFile)
+TEST_F(CurrentNodeTest, GetCurrentNodeInfoReadsNodeStateFromHSM)
 {
     const iam::config::NodeInfoConfig config = CreateConfig();
 
@@ -389,8 +413,9 @@ TEST_F(CurrentNodeTest, GetCurrentNodeInfoReadsProvisioningStateFromFile)
 
     EXPECT_EQ(nodeInfo.mState, NodeStateEnum::eUnprovisioned)
         << "Expected unprovisioned state, got: " << nodeInfo.mState;
+    EXPECT_TRUE(nodeInfo.mError.IsNone());
 
-    SetStateFile(NodeStateEnum::eProvisioned);
+    SetStoredState(NodeStateEnum::eAttached);
 
     err = InitHandler(handler, config);
     ASSERT_TRUE(err.IsNone()) << "Init should succeed, err = " << err.Message();
@@ -398,7 +423,62 @@ TEST_F(CurrentNodeTest, GetCurrentNodeInfoReadsProvisioningStateFromFile)
     err = handler.GetCurrentNodeInfo(nodeInfo);
     ASSERT_TRUE(err.IsNone()) << "GetCurrentNodeInfo should succeed, err = " << err.Message();
 
-    EXPECT_EQ(nodeInfo.mState, NodeStateEnum::eProvisioned) << "Expected provisioned state, got: " << nodeInfo.mState;
+    EXPECT_EQ(nodeInfo.mState, NodeStateEnum::eAttached) << "Expected attached state, got: " << nodeInfo.mState;
+    EXPECT_TRUE(nodeInfo.mError.IsNone());
+}
+
+TEST_F(CurrentNodeTest, ErrorStateIfNodeStateCantBeLoaded)
+{
+    struct TestCase {
+        std::optional<std::string> mStoredState;
+        bool                       mMarkerExists;
+        Error                      mGetHSMDataError;
+    };
+
+    const std::vector<TestCase> testCases = {
+        // HSM read error
+        {std::nullopt, true, ErrorEnum::eFailed},
+        // state stored and marker exists
+        {"attached", true, ErrorEnum::eNone},
+        // no state and no marker
+        {std::nullopt, false, ErrorEnum::eNone},
+    };
+
+    for (size_t i = 0; i < testCases.size(); ++i) {
+        const auto& testCase = testCases[i];
+
+        LOG_DBG() << "Executing test case: " << i;
+
+        mStoredState     = testCase.mStoredState;
+        mGetHSMDataError = testCase.mGetHSMDataError;
+        SetMarker(testCase.mMarkerExists);
+
+        CurrentNodeHandler handler;
+        NodeInfo           nodeInfo;
+
+        auto err = InitHandler(handler);
+        ASSERT_TRUE(err.IsNone()) << "Init should succeed, err = " << err.Message();
+
+        ASSERT_TRUE(handler.GetCurrentNodeInfo(nodeInfo).IsNone());
+
+        EXPECT_EQ(nodeInfo.mState, NodeStateEnum::eError) << "test case: " << i;
+        EXPECT_FALSE(nodeInfo.mError.IsNone()) << "test case: " << i;
+
+        // error state is not stored and the stored state is not changed
+        EXPECT_EQ(mStoredState, testCase.mStoredState) << "test case: " << i;
+        EXPECT_EQ(MarkerExists(), testCase.mMarkerExists) << "test case: " << i;
+
+        // reset from error state
+        mGetHSMDataError = ErrorEnum::eNone;
+
+        ASSERT_TRUE(handler.SetState(NodeStateEnum::eUnprovisioned).IsNone());
+        ASSERT_TRUE(handler.GetCurrentNodeInfo(nodeInfo).IsNone());
+
+        EXPECT_EQ(nodeInfo.mState, NodeStateEnum::eUnprovisioned) << "test case: " << i;
+        EXPECT_TRUE(nodeInfo.mError.IsNone()) << "test case: " << i;
+        EXPECT_FALSE(mStoredState.has_value()) << "test case: " << i;
+        EXPECT_TRUE(MarkerExists()) << "test case: " << i;
+    }
 }
 
 TEST_F(CurrentNodeTest, NodeConfigOSAndArchInfoApplied)
@@ -422,7 +502,7 @@ TEST_F(CurrentNodeTest, NodeConfigOSAndArchInfoApplied)
     EXPECT_EQ(nodeInfo.mState, NodeStateEnum::eUnprovisioned)
         << "Expected unprovisioned state, got: " << nodeInfo.mState;
 
-    SetStateFile(NodeStateEnum::eProvisioned);
+    SetStoredState(NodeStateEnum::eAttached);
 
     err = InitHandler(handler, config);
     ASSERT_TRUE(err.IsNone()) << "Init should succeed, err = " << err.Message();
@@ -456,21 +536,21 @@ TEST_F(CurrentNodeTest, CheckStates)
     };
 
     const std::vector<TestCase> testCases = {
-        {[&handler]() { return handler.SetState(NodeStateEnum::eProvisioned); }, NodeStateEnum::eProvisioned, false},
-        {[&handler]() { return handler.SetState(NodeStateEnum::eProvisioned); }, NodeStateEnum::eProvisioned, false},
-        {[&handler]() { return handler.SetConnected(true); }, NodeStateEnum::eProvisioned, true},
-        {[&handler]() { return handler.SetConnected(true); }, NodeStateEnum::eProvisioned, true},
+        {[&handler]() { return handler.SetState(NodeStateEnum::eAttached); }, NodeStateEnum::eAttached, false},
+        {[&handler]() { return handler.SetState(NodeStateEnum::eAttached); }, NodeStateEnum::eAttached, false},
+        {[&handler]() { return handler.SetConnected(true); }, NodeStateEnum::eAttached, true},
+        {[&handler]() { return handler.SetConnected(true); }, NodeStateEnum::eAttached, true},
         {[&handler]() { return handler.SetState(NodeStateEnum::ePaused); }, NodeStateEnum::ePaused, true},
         {[&handler]() { return handler.SetState(NodeStateEnum::ePaused); }, NodeStateEnum::ePaused, true},
-        {[&handler]() { return handler.SetState(NodeStateEnum::eProvisioned); }, NodeStateEnum::eProvisioned, true},
-        {[&handler]() { return handler.SetState(NodeStateEnum::eProvisioned); }, NodeStateEnum::eProvisioned, true},
-        {[&handler]() { return handler.SetConnected(false); }, NodeStateEnum::eProvisioned, false},
-        {[&handler]() { return handler.SetConnected(false); }, NodeStateEnum::eProvisioned, false},
+        {[&handler]() { return handler.SetState(NodeStateEnum::eAttached); }, NodeStateEnum::eAttached, true},
+        {[&handler]() { return handler.SetState(NodeStateEnum::eAttached); }, NodeStateEnum::eAttached, true},
+        {[&handler]() { return handler.SetConnected(false); }, NodeStateEnum::eAttached, false},
+        {[&handler]() { return handler.SetConnected(false); }, NodeStateEnum::eAttached, false},
         {[&handler]() { return handler.SetState(NodeStateEnum::ePaused); }, NodeStateEnum::ePaused, false},
-        {[&handler]() { return handler.SetState(NodeStateEnum::eProvisioned); }, NodeStateEnum::eProvisioned, false},
-        {[&handler]() { return handler.SetConnected(true); }, NodeStateEnum::eProvisioned, true},
+        {[&handler]() { return handler.SetState(NodeStateEnum::eAttached); }, NodeStateEnum::eAttached, false},
+        {[&handler]() { return handler.SetConnected(true); }, NodeStateEnum::eAttached, true},
         {[&handler]() { return handler.SetState(NodeStateEnum::ePaused); }, NodeStateEnum::ePaused, true},
-        {[&handler]() { return handler.SetState(NodeStateEnum::eProvisioned); }, NodeStateEnum::eProvisioned, true},
+        {[&handler]() { return handler.SetState(NodeStateEnum::eAttached); }, NodeStateEnum::eAttached, true},
         {[&handler]() { return handler.SetState(NodeStateEnum::eUnprovisioned); }, NodeStateEnum::eUnprovisioned, true},
         {[&handler]() { return handler.SetState(NodeStateEnum::eUnprovisioned); }, NodeStateEnum::eUnprovisioned, true},
         {[&handler]() { return handler.SetConnected(false); }, NodeStateEnum::eUnprovisioned, false},
@@ -493,21 +573,46 @@ TEST_F(CurrentNodeTest, CheckStates)
         EXPECT_EQ(nodeInfo.mIsConnected, testCases[i].mIsConnected)
             << "Invalid connected state, expected: " << testCases[i].mIsConnected << ", got: " << nodeInfo.mIsConnected;
 
-        NodeState fileState;
-
-        Tie(fileState, err) = GetStateFromFile();
-        ASSERT_TRUE(err.IsNone()) << "GetStateFromFile should succeed, err = " << err.Message();
-
-        EXPECT_EQ(fileState, nodeInfo.mState)
-            << "State in file mismatch, expected: " << nodeInfo.mState.ToString().CStr()
-            << ", got: " << fileState.ToString().CStr();
+        if (nodeInfo.mState == NodeStateEnum::eUnprovisioned) {
+            EXPECT_FALSE(mStoredState.has_value()) << "State object should be removed";
+            EXPECT_TRUE(MarkerExists()) << "Marker should exist";
+        } else {
+            EXPECT_EQ(mStoredState, nodeInfo.mState.ToString().CStr()) << "Stored state mismatch";
+            EXPECT_FALSE(MarkerExists()) << "Marker should be removed";
+        }
     }
+}
+
+TEST_F(CurrentNodeTest, SetStateFailsOnStorageError)
+{
+    iamclient::CurrentNodeInfoListenerMock listener;
+    CurrentNodeHandler                     handler;
+    NodeInfo                               nodeInfo;
+
+    auto err = InitHandler(handler);
+    ASSERT_TRUE(err.IsNone()) << "Init should succeed, err = " << err.Message();
+
+    ASSERT_TRUE(handler.SubscribeListener(listener).IsNone());
+
+    EXPECT_CALL(listener, OnCurrentNodeInfoChanged(_)).Times(0);
+    EXPECT_CALL(mHSMDataStorage, SetHSMData).WillOnce(Return(ErrorEnum::eFailed));
+
+    EXPECT_TRUE(handler.SetState(NodeStateEnum::eAttached).Is(ErrorEnum::eFailed));
+
+    ASSERT_TRUE(handler.GetCurrentNodeInfo(nodeInfo).IsNone());
+
+    EXPECT_EQ(nodeInfo.mState, NodeStateEnum::eUnprovisioned);
+    EXPECT_TRUE(MarkerExists());
+
+    EXPECT_TRUE(handler.SetState(NodeStateEnum::eError).Is(ErrorEnum::eInvalidArgument));
+
+    ASSERT_TRUE(handler.GetCurrentNodeInfo(nodeInfo).IsNone());
+
+    EXPECT_EQ(nodeInfo.mState, NodeStateEnum::eUnprovisioned);
 }
 
 TEST_F(CurrentNodeTest, ListenersAreNotNotifiedIfStateNotChanged)
 {
-    SetStateFile(NodeStateEnum::eUnprovisioned);
-
     iamclient::CurrentNodeInfoListenerMock listener1, listener2;
     CurrentNodeHandler                     handler;
 
@@ -532,7 +637,7 @@ TEST_F(CurrentNodeTest, ListenersAreNotNotifiedIfStateNotChanged)
 
 TEST_F(CurrentNodeTest, ObserversAreNotifiedOnStateChange)
 {
-    SetStateFile(NodeStateEnum::eProvisioned);
+    SetStoredState(NodeStateEnum::eAttached);
 
     iamclient::CurrentNodeInfoListenerMock listener1, listener2;
     CurrentNodeHandler                     handler;

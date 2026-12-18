@@ -147,6 +147,16 @@ completes successfully.
 systemctl status aos-iam-prov.service
 ```
 
+The services to start are selected by the `/var/aos/.unprovisioned` marker file: the provisioning services start only
+if it exists, and the other AosCore services start only if it doesn't. The first installation creates the marker file,
+and IAM removes it when provisioning completes successfully. To reset a host to the unprovisioned state, create the
+marker file and restart AosCore:
+
+```console
+sudo touch /var/aos/.unprovisioned
+sudo systemctl restart aos.target aos-iam-prov.service
+```
+
 Now the host is ready to be provisioned by the AosCore services. See
 [AosEdge documentation](https://docs.aosedge.tech/docs/v1/quick-start/) for details.
 
