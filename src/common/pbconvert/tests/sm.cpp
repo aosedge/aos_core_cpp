@@ -449,6 +449,55 @@ TEST_F(PBConvertSMTest, ConvertRequestLogToInstanceCrashLogRequest)
     EXPECT_EQ(result.from().seconds(), 5000);
 }
 
+TEST_F(PBConvertSMTest, ConvertRequestLogWithFullFilterToInstanceLogRequest)
+{
+    RequestLog log;
+
+    log.mCorrelationID = "log-id-3";
+    log.mFilter.mItemID.SetValue("item1");
+    log.mFilter.mVersion.SetValue("1.0.0");
+    log.mFilter.mSubjectID.SetValue("subject1");
+    log.mFilter.mInstance.SetValue(3);
+    log.mFilter.mFrom.SetValue(Time::Unix(1000, 0));
+    log.mFilter.mTill.SetValue(Time::Unix(2000, 0));
+
+    servicemanager::v5::InstanceLogRequest result;
+
+    auto err = ConvertToProto(log, result);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    EXPECT_EQ(result.filter().item_id(), "item1");
+    EXPECT_TRUE(result.has_from());
+    EXPECT_EQ(result.from().seconds(), 1000);
+    EXPECT_TRUE(result.has_till());
+    EXPECT_EQ(result.till().seconds(), 2000);
+}
+
+TEST_F(PBConvertSMTest, ConvertRequestLogWithFullFilterToInstanceCrashLogRequest)
+{
+    RequestLog log;
+
+    log.mCorrelationID = "crash-log-2";
+    log.mFilter.mItemID.SetValue("item1");
+    log.mFilter.mVersion.SetValue("2.0.0");
+    log.mFilter.mSubjectID.SetValue("subject2");
+    log.mFilter.mInstance.SetValue(4);
+    log.mFilter.mFrom.SetValue(Time::Unix(3000, 0));
+    log.mFilter.mTill.SetValue(Time::Unix(4000, 0));
+
+    servicemanager::v5::InstanceCrashLogRequest result;
+
+    auto err = ConvertToProto(log, result);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    EXPECT_EQ(result.filter().item_id(), "item1");
+    EXPECT_EQ(result.filter().version(), "2.0.0");
+    EXPECT_EQ(result.filter().subject_id(), "subject2");
+    EXPECT_EQ(result.filter().instance(), 4);
+    EXPECT_EQ(result.from().seconds(), 3000);
+    EXPECT_EQ(result.till().seconds(), 4000);
+}
+
 TEST_F(PBConvertSMTest, ConvertSystemQuotaAlertFromProto)
 {
     auto         grpcAlert = CreateSystemQuotaAlert();
@@ -941,6 +990,814 @@ TEST_F(PBConvertSMTest, ConvertBlobInfoFromProto)
     EXPECT_EQ(blobInfo->mSize, 1024);
     EXPECT_FALSE(blobInfo->mDecryptInfo.HasValue());
     EXPECT_FALSE(blobInfo->mSignInfo.HasValue());
+}
+
+/***********************************************************************************************************************
+ * Additional coverage tests
+ **********************************************************************************************************************/
+
+namespace {
+
+const std::string cTooLong(100000, 'x');
+
+servicemanager::v5::InstanceInfo CreateFullInstanceInfo()
+{
+    servicemanager::v5::InstanceInfo info;
+
+    info.mutable_instance()->set_item_id("item");
+    info.mutable_instance()->set_subject_id("subject");
+    info.mutable_instance()->set_instance(1);
+    info.set_manifest_digest("sha256:manifest");
+    info.set_owner_id("owner");
+    info.set_runtime_id("runc");
+    info.set_uid(1000);
+    info.set_gid(1001);
+    info.set_priority(7);
+    info.set_storage_path("/storage");
+    info.set_state_path("/state");
+
+    auto* env = info.add_env_vars();
+    env->set_name("NAME");
+    env->set_value("VALUE");
+
+    auto* rules = info.mutable_monitoring_parameters()->mutable_alert_rules();
+
+    rules->mutable_ram()->set_min_threshold(10.5);
+    rules->mutable_ram()->set_max_threshold(20.5);
+    rules->mutable_ram()->mutable_duration()->set_seconds(5);
+    rules->mutable_ram()->mutable_duration()->set_nanos(100);
+    rules->mutable_cpu()->set_min_threshold(30);
+    rules->mutable_cpu()->set_max_threshold(40);
+    rules->mutable_download()->set_min_threshold(1);
+    rules->mutable_download()->set_max_threshold(2);
+    rules->mutable_download()->mutable_duration()->set_seconds(1);
+    rules->mutable_upload()->set_min_threshold(3);
+    rules->mutable_upload()->set_max_threshold(4);
+
+    auto* part = rules->add_partitions();
+    part->set_name("part");
+    part->set_min_threshold(50);
+    part->set_max_threshold(60);
+    part->mutable_duration()->set_seconds(10);
+
+    return info;
+}
+
+} // namespace
+
+TEST_F(PBConvertSMTest, ConvertRunInstancesRequestFromProtoFull)
+{
+    servicemanager::v5::RunInstancesRequest request;
+
+    *request.add_instances() = CreateFullInstanceInfo();
+
+    StaticArray<InstanceInfo, 2> result;
+
+    auto err = ConvertFromProto(request, result);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+    ASSERT_EQ(result.Size(), 1);
+
+    const auto& info = result[0];
+
+    EXPECT_EQ(info.mItemID, "item");
+    EXPECT_EQ(info.mSubjectID, "subject");
+    EXPECT_EQ(info.mInstance, 1);
+    EXPECT_EQ(info.mManifestDigest, "sha256:manifest");
+    EXPECT_EQ(info.mOwnerID, "owner");
+    EXPECT_EQ(info.mRuntimeID, "runc");
+    EXPECT_EQ(info.mUID, 1000);
+    EXPECT_EQ(info.mGID, 1001);
+    EXPECT_EQ(info.mPriority, 7);
+    EXPECT_EQ(info.mStoragePath, "/storage");
+    EXPECT_EQ(info.mStatePath, "/state");
+
+    ASSERT_EQ(info.mEnvVars.Size(), 1);
+    EXPECT_EQ(info.mEnvVars[0].mName, "NAME");
+    EXPECT_EQ(info.mEnvVars[0].mValue, "VALUE");
+
+    ASSERT_TRUE(info.mMonitoringParams.HasValue());
+    ASSERT_TRUE(info.mMonitoringParams->mAlertRules.HasValue());
+
+    const auto& rules = *info.mMonitoringParams->mAlertRules;
+
+    ASSERT_TRUE(rules.mRAM.HasValue());
+    EXPECT_EQ(rules.mRAM->mMinThreshold, 10.5);
+    EXPECT_EQ(rules.mRAM->mMaxThreshold, 20.5);
+    EXPECT_EQ(rules.mRAM->mMinTimeout, 5 * Time::cSeconds + Duration(100));
+
+    ASSERT_TRUE(rules.mCPU.HasValue());
+    EXPECT_EQ(rules.mCPU->mMinThreshold, 30);
+    EXPECT_EQ(rules.mCPU->mMaxThreshold, 40);
+    EXPECT_EQ(rules.mCPU->mMinTimeout, Duration());
+
+    ASSERT_TRUE(rules.mDownload.HasValue());
+    EXPECT_EQ(rules.mDownload->mMinThreshold, 1);
+    EXPECT_EQ(rules.mDownload->mMaxThreshold, 2);
+    EXPECT_EQ(rules.mDownload->mMinTimeout, 1 * Time::cSeconds);
+
+    ASSERT_TRUE(rules.mUpload.HasValue());
+    EXPECT_EQ(rules.mUpload->mMinThreshold, 3);
+    EXPECT_EQ(rules.mUpload->mMaxThreshold, 4);
+
+    ASSERT_EQ(rules.mPartitions.Size(), 1);
+    EXPECT_EQ(rules.mPartitions[0].mName, "part");
+    EXPECT_EQ(rules.mPartitions[0].mMinThreshold, 50);
+    EXPECT_EQ(rules.mPartitions[0].mMaxThreshold, 60);
+    EXPECT_EQ(rules.mPartitions[0].mMinTimeout, 10 * Time::cSeconds);
+
+    // Round trip back to proto.
+
+    servicemanager::v5::RunInstancesRequest roundTrip;
+
+    ASSERT_TRUE(ConvertToProto(result, roundTrip).IsNone());
+    ASSERT_EQ(roundTrip.instances_size(), 1);
+
+    const auto& rtRules = roundTrip.instances(0).monitoring_parameters().alert_rules();
+
+    EXPECT_EQ(rtRules.ram().duration().seconds(), 5);
+    EXPECT_EQ(rtRules.ram().duration().nanos(), 100);
+    EXPECT_FALSE(rtRules.cpu().has_duration());
+    EXPECT_EQ(rtRules.partitions(0).duration().seconds(), 10);
+}
+
+TEST_F(PBConvertSMTest, ConvertRunInstancesRequestFromProtoWithoutAlertRules)
+{
+    servicemanager::v5::RunInstancesRequest request;
+
+    auto* info = request.add_instances();
+    info->mutable_instance()->set_item_id("item");
+    info->mutable_monitoring_parameters();
+
+    StaticArray<InstanceInfo, 2> result;
+
+    ASSERT_TRUE(ConvertFromProto(request, result).IsNone());
+    ASSERT_EQ(result.Size(), 1);
+    ASSERT_TRUE(result[0].mMonitoringParams.HasValue());
+    EXPECT_FALSE(result[0].mMonitoringParams->mAlertRules.HasValue());
+}
+
+TEST_F(PBConvertSMTest, ConvertRunInstancesRequestFromProtoErrors)
+{
+    using Mutator = std::function<void(servicemanager::v5::InstanceInfo&)>;
+
+    const std::vector<Mutator> mutators = {
+        [](auto& i) { i.set_manifest_digest(cTooLong); },
+        [](auto& i) { i.set_owner_id(cTooLong); },
+        [](auto& i) { i.set_runtime_id(cTooLong); },
+        [](auto& i) { i.set_storage_path(cTooLong); },
+        [](auto& i) { i.set_state_path(cTooLong); },
+        [](auto& i) { i.mutable_env_vars(0)->set_name(cTooLong); },
+        [](auto& i) { i.mutable_env_vars(0)->set_value(cTooLong); },
+        [](auto& i) {
+            for (int n = 0; n < 1000; ++n) {
+                i.add_env_vars()->set_name("N");
+            }
+        },
+        [](auto& i) { i.mutable_monitoring_parameters()->mutable_alert_rules()->add_partitions()->set_name(cTooLong); },
+        [](auto& i) {
+            for (int n = 0; n < 1000; ++n) {
+                i.mutable_monitoring_parameters()->mutable_alert_rules()->add_partitions()->set_name("p");
+            }
+        },
+    };
+
+    for (size_t idx = 0; idx < mutators.size(); ++idx) {
+        servicemanager::v5::RunInstancesRequest request;
+
+        *request.add_instances() = CreateFullInstanceInfo();
+        mutators[idx](*request.mutable_instances(0));
+
+        StaticArray<InstanceInfo, 2> result;
+
+        EXPECT_FALSE(ConvertFromProto(request, result).IsNone()) << "mutator " << idx;
+    }
+}
+
+TEST_F(PBConvertSMTest, ConvertRequestLogFromProto)
+{
+    servicemanager::v5::SystemLogRequest system;
+
+    system.set_correlation_id("sys");
+    system.mutable_from()->set_seconds(10);
+    system.mutable_till()->set_seconds(20);
+
+    RequestLog log;
+
+    ASSERT_TRUE(ConvertFromProto(system, log).IsNone());
+    EXPECT_EQ(log.mLogType, LogTypeEnum::eSystemLog);
+    EXPECT_EQ(log.mCorrelationID, "sys");
+    ASSERT_TRUE(log.mFilter.mFrom.HasValue());
+    EXPECT_EQ(log.mFilter.mFrom->UnixTime().tv_sec, 10);
+    ASSERT_TRUE(log.mFilter.mTill.HasValue());
+    EXPECT_EQ(log.mFilter.mTill->UnixTime().tv_sec, 20);
+
+    servicemanager::v5::InstanceLogRequest instance;
+
+    instance.set_correlation_id("inst");
+    instance.mutable_filter()->set_item_id("item");
+    instance.mutable_filter()->set_subject_id("subject");
+    instance.mutable_filter()->set_instance(3);
+    instance.mutable_from()->set_seconds(30);
+    instance.mutable_till()->set_seconds(40);
+
+    RequestLog instanceLog;
+
+    ASSERT_TRUE(ConvertFromProto(instance, instanceLog).IsNone());
+    EXPECT_EQ(instanceLog.mLogType, LogTypeEnum::eInstanceLog);
+    EXPECT_EQ(instanceLog.mCorrelationID, "inst");
+    ASSERT_TRUE(instanceLog.mFilter.mItemID.HasValue());
+    EXPECT_EQ(*instanceLog.mFilter.mItemID, "item");
+    ASSERT_TRUE(instanceLog.mFilter.mSubjectID.HasValue());
+    EXPECT_EQ(*instanceLog.mFilter.mSubjectID, "subject");
+    ASSERT_TRUE(instanceLog.mFilter.mInstance.HasValue());
+    EXPECT_EQ(*instanceLog.mFilter.mInstance, 3);
+    EXPECT_EQ(instanceLog.mFilter.mFrom->UnixTime().tv_sec, 30);
+    EXPECT_EQ(instanceLog.mFilter.mTill->UnixTime().tv_sec, 40);
+
+    servicemanager::v5::InstanceCrashLogRequest crash;
+
+    crash.set_correlation_id("crash");
+    crash.mutable_filter()->set_item_id("item2");
+    crash.mutable_from()->set_seconds(50);
+    crash.mutable_till()->set_seconds(60);
+
+    RequestLog crashLog;
+
+    ASSERT_TRUE(ConvertFromProto(crash, crashLog).IsNone());
+    EXPECT_EQ(crashLog.mLogType, LogTypeEnum::eCrashLog);
+    EXPECT_EQ(crashLog.mCorrelationID, "crash");
+    EXPECT_EQ(*crashLog.mFilter.mItemID, "item2");
+    EXPECT_EQ(crashLog.mFilter.mFrom->UnixTime().tv_sec, 50);
+    EXPECT_EQ(crashLog.mFilter.mTill->UnixTime().tv_sec, 60);
+
+    // Without optional parts.
+
+    RequestLog empty;
+
+    ASSERT_TRUE(ConvertFromProto(servicemanager::v5::InstanceLogRequest(), empty).IsNone());
+    EXPECT_FALSE(empty.mFilter.mFrom.HasValue());
+    EXPECT_FALSE(empty.mFilter.mTill.HasValue());
+    EXPECT_FALSE(empty.mFilter.mItemID.HasValue());
+
+    ASSERT_TRUE(ConvertFromProto(servicemanager::v5::InstanceCrashLogRequest(), empty).IsNone());
+    ASSERT_TRUE(ConvertFromProto(servicemanager::v5::SystemLogRequest(), empty).IsNone());
+}
+
+TEST_F(PBConvertSMTest, ConvertRequestLogFromProtoCorrelationIDTooLong)
+{
+    RequestLog log;
+
+    servicemanager::v5::SystemLogRequest system;
+    system.set_correlation_id(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(system, log).IsNone());
+
+    servicemanager::v5::InstanceLogRequest instance;
+    instance.set_correlation_id(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(instance, log).IsNone());
+
+    servicemanager::v5::InstanceCrashLogRequest crash;
+    crash.set_correlation_id(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(crash, log).IsNone());
+}
+
+TEST_F(PBConvertSMTest, ConvertFirewallRulesRoundTrip)
+{
+    FirewallRule rule;
+
+    rule.mDstIP   = "10.0.0.1";
+    rule.mDstPort = "80";
+    rule.mProto   = "tcp";
+    rule.mSrcIP   = "10.0.0.2";
+
+    // AllocateInstanceNetworkResponse
+
+    InstanceNetworkAllocation allocation;
+
+    allocation.mSubnet = "10.0.0.0/24";
+    allocation.mIP     = "10.0.0.5";
+    allocation.mDNSServers.PushBack("1.1.1.1");
+    allocation.mFirewallRules.PushBack(rule);
+
+    servicemanager::v5::AllocateInstanceNetworkResponse allocResponse;
+
+    ASSERT_TRUE(ConvertToProto(allocation, allocResponse).IsNone());
+    ASSERT_EQ(allocResponse.firewall_rules_size(), 1);
+    EXPECT_EQ(allocResponse.firewall_rules(0).dst_ip(), "10.0.0.1");
+    EXPECT_EQ(allocResponse.firewall_rules(0).dst_port(), "80");
+    EXPECT_EQ(allocResponse.firewall_rules(0).proto(), "tcp");
+    EXPECT_EQ(allocResponse.firewall_rules(0).src_ip(), "10.0.0.2");
+
+    InstanceNetworkAllocation allocResult;
+
+    ASSERT_TRUE(ConvertFromProto(allocResponse, allocResult).IsNone());
+    EXPECT_EQ(allocResult.mSubnet, "10.0.0.0/24");
+    EXPECT_EQ(allocResult.mIP, "10.0.0.5");
+    ASSERT_EQ(allocResult.mDNSServers.Size(), 1);
+    EXPECT_EQ(allocResult.mDNSServers[0], "1.1.1.1");
+    ASSERT_EQ(allocResult.mFirewallRules.Size(), 1);
+    EXPECT_EQ(allocResult.mFirewallRules[0].mDstIP, "10.0.0.1");
+    EXPECT_EQ(allocResult.mFirewallRules[0].mDstPort, "80");
+    EXPECT_EQ(allocResult.mFirewallRules[0].mProto, "tcp");
+    EXPECT_EQ(allocResult.mFirewallRules[0].mSrcIP, "10.0.0.2");
+
+    // PendingFirewallUpdate
+
+    aos::networkmanager::PendingFirewallUpdate pending;
+
+    pending.mInstanceIdent.mItemID    = "item";
+    pending.mInstanceIdent.mSubjectID = "subject";
+    pending.mInstanceIdent.mInstance  = 2;
+    pending.mFirewallRules.PushBack(rule);
+
+    servicemanager::v5::PendingFirewallUpdate pendingProto;
+
+    ASSERT_TRUE(ConvertToProto(pending, pendingProto).IsNone());
+    EXPECT_EQ(pendingProto.instance().item_id(), "item");
+    ASSERT_EQ(pendingProto.firewall_rules_size(), 1);
+
+    aos::networkmanager::PendingFirewallUpdate pendingResult;
+
+    ASSERT_TRUE(ConvertFromProto(pendingProto, pendingResult).IsNone());
+    EXPECT_EQ(pendingResult.mInstanceIdent, pending.mInstanceIdent);
+    ASSERT_EQ(pendingResult.mFirewallRules.Size(), 1);
+    EXPECT_EQ(pendingResult.mFirewallRules[0].mSrcIP, "10.0.0.2");
+
+    // InstanceNetworkStateInfo
+
+    InstanceNetworkStateInfo state;
+
+    state.mInstanceIdent = pending.mInstanceIdent;
+    state.mNetworkID     = "net";
+    state.mIP            = "10.0.0.9";
+    state.mFirewallRules.PushBack(rule);
+
+    servicemanager::v5::InstanceNetworkStateInfo stateProto;
+
+    ASSERT_TRUE(ConvertToProto(state, stateProto).IsNone());
+    EXPECT_EQ(stateProto.network_id(), "net");
+    EXPECT_EQ(stateProto.ip(), "10.0.0.9");
+    ASSERT_EQ(stateProto.firewall_rules_size(), 1);
+
+    InstanceNetworkStateInfo stateResult;
+
+    ASSERT_TRUE(ConvertFromProto(stateProto, stateResult).IsNone());
+    EXPECT_EQ(stateResult.mInstanceIdent, state.mInstanceIdent);
+    EXPECT_EQ(stateResult.mNetworkID, "net");
+    EXPECT_EQ(stateResult.mIP, "10.0.0.9");
+    ASSERT_EQ(stateResult.mFirewallRules.Size(), 1);
+    EXPECT_EQ(stateResult.mFirewallRules[0].mDstPort, "80");
+}
+
+TEST_F(PBConvertSMTest, ConvertFirewallRulesOverflow)
+{
+    const auto cRules = 1000;
+
+    servicemanager::v5::AllocateInstanceNetworkResponse allocResponse;
+    servicemanager::v5::PendingFirewallUpdate           pendingProto;
+    servicemanager::v5::InstanceNetworkStateInfo        stateProto;
+
+    for (int i = 0; i < cRules; ++i) {
+        allocResponse.add_firewall_rules();
+        pendingProto.add_firewall_rules();
+        stateProto.add_firewall_rules();
+    }
+
+    auto allocResult   = std::make_unique<InstanceNetworkAllocation>();
+    auto pendingResult = std::make_unique<aos::networkmanager::PendingFirewallUpdate>();
+    auto stateResult   = std::make_unique<InstanceNetworkStateInfo>();
+
+    EXPECT_FALSE(ConvertFromProto(allocResponse, *allocResult).IsNone());
+    EXPECT_FALSE(ConvertFromProto(pendingProto, *pendingResult).IsNone());
+    EXPECT_FALSE(ConvertFromProto(stateProto, *stateResult).IsNone());
+
+    servicemanager::v5::AllocateInstanceNetworkResponse dnsResponse;
+
+    for (int i = 0; i < cRules; ++i) {
+        dnsResponse.add_dns_servers("8.8.8.8");
+    }
+
+    EXPECT_FALSE(ConvertFromProto(dnsResponse, *allocResult).IsNone());
+}
+
+TEST_F(PBConvertSMTest, ConvertUpdateItemNetworkParamsFromProtoErrors)
+{
+    UpdateItemNetworkParams result;
+
+    servicemanager::v5::UpdateItemNetworkParams longHost;
+    longHost.add_hosts(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(longHost, result).IsNone());
+
+    servicemanager::v5::UpdateItemNetworkParams longConnection;
+    longConnection.add_allowed_connections(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(longConnection, result).IsNone());
+
+    servicemanager::v5::UpdateItemNetworkParams longPort;
+    longPort.add_exposed_ports(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(longPort, result).IsNone());
+
+    servicemanager::v5::UpdateItemNetworkParams manyHosts;
+    servicemanager::v5::UpdateItemNetworkParams manyConnections;
+    servicemanager::v5::UpdateItemNetworkParams manyPorts;
+
+    for (int i = 0; i < 1000; ++i) {
+        manyHosts.add_hosts("h");
+        manyConnections.add_allowed_connections("c");
+        manyPorts.add_exposed_ports("p");
+    }
+
+    UpdateItemNetworkParams overflow;
+
+    EXPECT_FALSE(ConvertFromProto(manyHosts, overflow).IsNone());
+    EXPECT_FALSE(ConvertFromProto(manyConnections, overflow).IsNone());
+    EXPECT_FALSE(ConvertFromProto(manyPorts, overflow).IsNone());
+}
+
+TEST_F(PBConvertSMTest, ConvertMonitoringFromProtoWithPartitionsAndInstances)
+{
+    servicemanager::v5::InstantMonitoring instant;
+
+    auto* node = instant.mutable_node_monitoring();
+
+    node->mutable_timestamp()->set_seconds(100);
+    node->set_ram(1);
+    node->set_cpu(2);
+    node->set_download(3);
+    node->set_upload(4);
+
+    auto* part = node->add_partitions();
+    part->set_name("root");
+    part->set_used_size(55);
+
+    auto* inst = instant.add_instances_monitoring();
+    inst->mutable_instance()->set_item_id("item");
+    inst->set_runtime_id("runc");
+    inst->mutable_monitoring_data()->set_ram(9);
+
+    aos::monitoring::NodeMonitoringData result;
+
+    ASSERT_TRUE(ConvertFromProto(instant, "node", result).IsNone());
+    EXPECT_EQ(result.mNodeID, "node");
+    EXPECT_EQ(result.mMonitoringData.mRAM, 1);
+    EXPECT_EQ(result.mMonitoringData.mDownload, 3);
+    ASSERT_EQ(result.mMonitoringData.mPartitions.Size(), 1);
+    EXPECT_EQ(result.mMonitoringData.mPartitions[0].mName, "root");
+    EXPECT_EQ(result.mMonitoringData.mPartitions[0].mUsedSize, 55);
+    ASSERT_EQ(result.mInstances.Size(), 1);
+    EXPECT_EQ(result.mInstances[0].mRuntimeID, "runc");
+    EXPECT_EQ(result.mInstances[0].mMonitoringData.mRAM, 9);
+
+    // Round trip
+
+    servicemanager::v5::AverageMonitoring average;
+
+    ConvertToProto(result, average);
+    EXPECT_EQ(average.node_monitoring().partitions(0).name(), "root");
+    EXPECT_EQ(average.instances_monitoring(0).runtime_id(), "runc");
+
+    aos::monitoring::NodeMonitoringData avgResult;
+
+    ASSERT_TRUE(ConvertFromProto(average, "node", avgResult).IsNone());
+    EXPECT_EQ(avgResult.mMonitoringData.mPartitions.Size(), 1);
+    EXPECT_EQ(avgResult.mInstances.Size(), 1);
+}
+
+TEST_F(PBConvertSMTest, ConvertMonitoringFromProtoErrors)
+{
+    auto result = std::make_unique<aos::monitoring::NodeMonitoringData>();
+
+    servicemanager::v5::InstantMonitoring instant;
+    servicemanager::v5::AverageMonitoring average;
+
+    EXPECT_FALSE(ConvertFromProto(instant, cTooLong.c_str(), *result).IsNone());
+    EXPECT_FALSE(ConvertFromProto(average, cTooLong.c_str(), *result).IsNone());
+
+    // Partition name too long.
+    instant.mutable_node_monitoring()->add_partitions()->set_name(cTooLong);
+    average.mutable_node_monitoring()->add_partitions()->set_name(cTooLong);
+
+    EXPECT_FALSE(ConvertFromProto(instant, "node", *result).IsNone());
+    EXPECT_FALSE(ConvertFromProto(average, "node", *result).IsNone());
+
+    // Too many partitions.
+    instant.mutable_node_monitoring()->clear_partitions();
+    average.mutable_node_monitoring()->clear_partitions();
+
+    for (int i = 0; i < 1000; ++i) {
+        instant.mutable_node_monitoring()->add_partitions()->set_name("p");
+        average.mutable_node_monitoring()->add_partitions()->set_name("p");
+    }
+
+    EXPECT_FALSE(ConvertFromProto(instant, "node", *result).IsNone());
+    EXPECT_FALSE(ConvertFromProto(average, "node", *result).IsNone());
+
+    // Instance runtime ID too long and too many instances.
+    instant.clear_node_monitoring();
+    average.clear_node_monitoring();
+
+    instant.add_instances_monitoring()->set_runtime_id(cTooLong);
+    average.add_instances_monitoring()->set_runtime_id(cTooLong);
+
+    EXPECT_FALSE(ConvertFromProto(instant, "node", *result).IsNone());
+    EXPECT_FALSE(ConvertFromProto(average, "node", *result).IsNone());
+
+    instant.clear_instances_monitoring();
+    average.clear_instances_monitoring();
+
+    for (int i = 0; i < 1000; ++i) {
+        instant.add_instances_monitoring();
+        average.add_instances_monitoring();
+    }
+
+    EXPECT_FALSE(ConvertFromProto(instant, "node", *result).IsNone());
+    EXPECT_FALSE(ConvertFromProto(average, "node", *result).IsNone());
+}
+
+TEST_F(PBConvertSMTest, ConvertInstanceStatusFromProtoErrors)
+{
+    aos::InstanceStatus result;
+
+    servicemanager::v5::InstanceStatus valid;
+
+    valid.set_state("active");
+
+    EXPECT_FALSE(ConvertFromProto(valid, cTooLong.c_str(), result).IsNone());
+
+    auto status = valid;
+    status.set_runtime_id(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(status, "node", result).IsNone());
+
+    status = valid;
+    status.set_manifest_digest(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(status, "node", result).IsNone());
+
+    status = valid;
+    status.add_env_vars()->set_name(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(status, "node", result).IsNone());
+
+    status = valid;
+    for (int i = 0; i < 1000; ++i) {
+        status.add_env_vars()->set_name("n");
+    }
+    EXPECT_FALSE(ConvertFromProto(status, "node", result).IsNone());
+
+    status = valid;
+    status.set_state("unknown-state");
+    EXPECT_FALSE(ConvertFromProto(status, "node", result).IsNone());
+
+    // Response level overflow.
+    servicemanager::v5::RunInstancesResponse response;
+
+    for (int i = 0; i < 1000; ++i) {
+        *response.add_instances() = valid;
+    }
+
+    StaticArray<aos::InstanceStatus, 2> statuses;
+
+    EXPECT_FALSE(ConvertFromProto(response, "node", statuses).IsNone());
+
+    response.clear_instances();
+    *response.add_instances() = valid;
+    response.mutable_instances(0)->set_runtime_id(cTooLong);
+
+    EXPECT_FALSE(ConvertFromProto(response, "node", statuses).IsNone());
+}
+
+TEST_F(PBConvertSMTest, ConvertSMInfoFromProtoErrors)
+{
+    auto result = std::make_unique<aos::cm::nodeinfoprovider::SMInfo>();
+
+    servicemanager::v5::SMInfo info;
+
+    info.set_node_id(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(info, *result).IsNone());
+
+    info.set_node_id("node");
+    info.add_resources()->set_name(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(info, *result).IsNone());
+
+    info.clear_resources();
+    for (int i = 0; i < 1000; ++i) {
+        info.add_resources()->set_name("r");
+    }
+    EXPECT_FALSE(ConvertFromProto(info, *result).IsNone());
+
+    info.clear_resources();
+    info.add_runtimes()->set_runtime_id(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(info, *result).IsNone());
+
+    info.clear_runtimes();
+    info.add_runtimes()->set_type(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(info, *result).IsNone());
+
+    info.clear_runtimes();
+    for (int i = 0; i < 1000; ++i) {
+        info.add_runtimes()->set_runtime_id("r");
+    }
+    EXPECT_FALSE(ConvertFromProto(info, *result).IsNone());
+}
+
+TEST_F(PBConvertSMTest, ConvertRuntimeInfoFromProtoValues)
+{
+    servicemanager::v5::SMInfo info;
+
+    info.set_node_id("node");
+
+    auto* runtime = info.add_runtimes();
+
+    runtime->set_runtime_id("runc");
+    runtime->set_type("container");
+    runtime->set_max_dmips(10);
+    runtime->set_allowed_dmips(20);
+    runtime->set_total_ram(30);
+    runtime->set_allowed_ram(40);
+    runtime->set_max_instances(5);
+
+    auto result = std::make_unique<aos::cm::nodeinfoprovider::SMInfo>();
+
+    ASSERT_TRUE(ConvertFromProto(info, *result).IsNone());
+    ASSERT_EQ(result->mRuntimes.Size(), 1);
+
+    const auto& rt = result->mRuntimes[0];
+
+    EXPECT_EQ(*rt.mMaxDMIPS, 10);
+    EXPECT_EQ(*rt.mAllowedDMIPS, 20);
+    EXPECT_EQ(*rt.mTotalRAM, 30);
+    EXPECT_EQ(*rt.mAllowedRAM, 40);
+    EXPECT_EQ(rt.mMaxInstances, 5);
+
+    servicemanager::v5::RuntimeInfo protoRuntime;
+
+    ConvertToProto(rt, protoRuntime);
+    EXPECT_EQ(protoRuntime.max_dmips(), 10);
+    EXPECT_EQ(protoRuntime.allowed_ram(), 40);
+}
+
+TEST_F(PBConvertSMTest, ConvertAlertsFromProtoErrors)
+{
+    AlertVariant alert;
+
+    {
+        auto grpc = CreateSystemQuotaAlert();
+        EXPECT_FALSE(ConvertFromProto(grpc, cTooLong.c_str(), alert).IsNone());
+
+        grpc.mutable_system_quota_alert()->set_parameter(cTooLong);
+        EXPECT_FALSE(ConvertFromProto(grpc, "node", alert).IsNone());
+
+        grpc = CreateSystemQuotaAlert();
+        grpc.mutable_system_quota_alert()->set_status("bad-status");
+        EXPECT_FALSE(ConvertFromProto(grpc, "node", alert).IsNone());
+    }
+
+    {
+        auto grpc = CreateInstanceQuotaAlert();
+        grpc.mutable_instance_quota_alert()->set_parameter(cTooLong);
+        EXPECT_FALSE(ConvertFromProto(grpc, "node", alert).IsNone());
+
+        grpc = CreateInstanceQuotaAlert();
+        grpc.mutable_instance_quota_alert()->set_status("bad-status");
+        EXPECT_FALSE(ConvertFromProto(grpc, "node", alert).IsNone());
+    }
+
+    {
+        auto grpc = CreateResourceAllocateAlert();
+        EXPECT_FALSE(ConvertFromProto(grpc, cTooLong.c_str(), alert).IsNone());
+
+        grpc.mutable_resource_allocate_alert()->set_resource(cTooLong);
+        EXPECT_FALSE(ConvertFromProto(grpc, "node", alert).IsNone());
+
+        grpc = CreateResourceAllocateAlert();
+        grpc.mutable_resource_allocate_alert()->set_message(cTooLong);
+        EXPECT_FALSE(ConvertFromProto(grpc, "node", alert).IsNone());
+    }
+
+    {
+        auto grpc = CreateSystemAlert();
+        EXPECT_FALSE(ConvertFromProto(grpc, cTooLong.c_str(), alert).IsNone());
+
+        grpc.mutable_system_alert()->set_message(cTooLong);
+        EXPECT_FALSE(ConvertFromProto(grpc, "node", alert).IsNone());
+    }
+
+    {
+        auto grpc = CreateCoreAlert();
+        EXPECT_FALSE(ConvertFromProto(grpc, cTooLong.c_str(), alert).IsNone());
+
+        grpc.mutable_core_alert()->set_core_component("bad-component");
+        EXPECT_FALSE(ConvertFromProto(grpc, "node", alert).IsNone());
+
+        grpc = CreateCoreAlert();
+        grpc.mutable_core_alert()->set_message(cTooLong);
+        EXPECT_FALSE(ConvertFromProto(grpc, "node", alert).IsNone());
+    }
+
+    {
+        auto grpc = CreateInstanceAlert();
+        grpc.mutable_instance_alert()->set_message(cTooLong);
+        EXPECT_FALSE(ConvertFromProto(grpc, "node", alert).IsNone());
+    }
+
+    EXPECT_TRUE(ConvertFromProto(servicemanager::v5::Alert(), "node", alert).Is(ErrorEnum::eNotSupported));
+}
+
+TEST_F(PBConvertSMTest, ConvertToProtoAlertVariantRoundTrip)
+{
+    for (const auto& grpc : {CreateSystemQuotaAlert(), CreateInstanceQuotaAlert(), CreateResourceAllocateAlert(),
+             CreateSystemAlert(), CreateCoreAlert(), CreateInstanceAlert()}) {
+        AlertVariant alert;
+
+        ASSERT_TRUE(ConvertFromProto(grpc, "node", alert).IsNone());
+
+        servicemanager::v5::Alert converted;
+
+        ConvertToProto(alert, converted);
+
+        EXPECT_EQ(converted.SerializeAsString(), grpc.SerializeAsString());
+    }
+
+    AlertVariant  download;
+    DownloadAlert downloadAlert;
+
+    download.SetValue(downloadAlert);
+
+    servicemanager::v5::Alert converted;
+
+    ConvertToProto(download, converted);
+    EXPECT_EQ(converted.AlertItem_case(), 0);
+}
+
+TEST_F(PBConvertSMTest, ConvertLogDataFromProtoErrors)
+{
+    PushLog log;
+
+    servicemanager::v5::LogData data;
+
+    data.set_correlation_id(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(data, "node", log).IsNone());
+
+    data.set_correlation_id("id");
+    EXPECT_FALSE(ConvertFromProto(data, cTooLong.c_str(), log).IsNone());
+
+    data.set_data(std::string(8 * 1024 * 1024, 'x'));
+    data.set_status("ok");
+    EXPECT_FALSE(ConvertFromProto(data, "node", log).IsNone());
+
+    data.set_data("data");
+    data.set_status("bad-status");
+    EXPECT_FALSE(ConvertFromProto(data, "node", log).IsNone());
+}
+
+TEST_F(PBConvertSMTest, ConvertNodeConfigStatusFromProtoErrors)
+{
+    NodeConfigStatus status;
+
+    servicemanager::v5::NodeConfigStatus grpc;
+
+    grpc.set_version(cTooLong);
+    EXPECT_FALSE(ConvertFromProto(grpc, status).IsNone());
+
+    grpc.set_version("1.0.0");
+    grpc.set_state("bad-state");
+    EXPECT_FALSE(ConvertFromProto(grpc, status).IsNone());
+}
+
+TEST_F(PBConvertSMTest, ConvertNodeConfigStatusRoundTrip)
+{
+    NodeConfigStatus status;
+
+    status.mVersion = "1.2.3";
+    status.mState   = UnitConfigStateEnum::eInstalled;
+
+    servicemanager::v5::NodeConfigStatus grpc;
+
+    ConvertToProto(status, grpc);
+    EXPECT_EQ(grpc.version(), "1.2.3");
+
+    NodeConfigStatus result;
+
+    ASSERT_TRUE(ConvertFromProto(grpc, result).IsNone());
+    EXPECT_EQ(result.mVersion, "1.2.3");
+    EXPECT_EQ(result.mState, UnitConfigStateEnum::eInstalled);
+}
+
+TEST_F(PBConvertSMTest, ConvertEnvVarStatusAndResourcesFromProtoErrors)
+{
+    aos::InstanceStatus result;
+
+    servicemanager::v5::InstanceStatus status;
+
+    status.set_state("active");
+    status.add_env_vars()->mutable_error()->set_message("env error");
+    status.mutable_env_vars(0)->set_name("ENV");
+
+    ASSERT_TRUE(ConvertFromProto(status, "node", result).IsNone());
+    ASSERT_EQ(result.mEnvVarsStatuses.Size(), 1);
+    EXPECT_EQ(result.mEnvVarsStatuses[0].mName, "ENV");
+
+    servicemanager::v5::InstanceStatus roundTrip;
+
+    ConvertToProto(result, roundTrip);
+    ASSERT_EQ(roundTrip.env_vars_size(), 1);
+    EXPECT_EQ(roundTrip.env_vars(0).name(), "ENV");
 }
 
 } // namespace aos::common::pbconvert

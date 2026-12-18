@@ -22,15 +22,25 @@ namespace aos::cm::launcher {
  */
 class InstanceStatusReceiverStub : public InstanceStatusReceiverItf {
 public:
+    /**
+     * Sets error returned by the receive method.
+     *
+     * @param err error.
+     */
+    void SetError(const Error& err)
+    {
+        std::lock_guard lock {mMutex};
+
+        mError = err;
+    }
+
     Error OnInstanceStatusReceived(const InstanceStatus& status) override
     {
         StaticArray<InstanceStatus, 1> statuses;
 
         statuses.PushBack(status);
 
-        OnNodeInstancesStatusesReceived(status.mNodeID, statuses);
-
-        return ErrorEnum::eNone;
+        return OnNodeInstancesStatusesReceived(status.mNodeID, statuses);
     }
 
     Error OnNodeInstancesStatusesReceived(const String& nodeID, const Array<InstanceStatus>& statuses) override
@@ -47,7 +57,7 @@ public:
 
         mCV.notify_all();
 
-        return ErrorEnum::eNone;
+        return mError;
     }
 
     Error WaitInstanceStatus(const String& nodeID, const InstanceIdent& instanceIdent)
@@ -81,6 +91,7 @@ private:
     static constexpr auto cDefaultTimeout = std::chrono::seconds(1);
 
     std::vector<NodeInstanceStatus> mNodeInstanceStatuses;
+    Error                           mError;
     mutable std::mutex              mMutex;
     std::condition_variable         mCV;
 };

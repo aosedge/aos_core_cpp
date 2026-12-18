@@ -149,3 +149,63 @@ TEST_F(PublicPermissionsServiceTest, Reconnect)
     EXPECT_STREQ(mStub->GetLastSecret().c_str(), "secret_after");
     EXPECT_STREQ(mStub->GetLastFuncServerID().c_str(), "funcServer_after");
 }
+
+TEST_F(PublicPermissionsServiceTest, InitWithTLSCredentials)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetTLSClientCredentials()).WillOnce(Invoke(&MakeInsecureCredentials));
+
+    PublicPermissionsService service;
+
+    ASSERT_EQ(service.Init("localhost:8012", tlsCredentials, false), aos::ErrorEnum::eNone);
+
+    mStub->SetInstanceIdent("secureApp", "secureUser", 1);
+    mStub->SetPermissions({"secureFunc"});
+
+    aos::InstanceIdent                             instanceIdent;
+    aos::StaticArray<aos::FunctionPermissions, 10> servicePermissions;
+
+    EXPECT_EQ(service.GetPermissions("secret", "funcServer", instanceIdent, servicePermissions), aos::ErrorEnum::eNone);
+    EXPECT_STREQ(instanceIdent.mItemID.CStr(), "secureApp");
+    EXPECT_EQ(servicePermissions.Size(), 1);
+}
+
+TEST_F(PublicPermissionsServiceTest, InitFailsOnTLSCredentialsError)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetTLSClientCredentials()).WillOnce(Invoke(&MakeCredentialsError));
+
+    PublicPermissionsService service;
+
+    EXPECT_TRUE(service.Init("localhost:8012", tlsCredentials, false).Is(aos::ErrorEnum::eFailed));
+}
+
+TEST_F(PublicPermissionsServiceTest, ReconnectWithTLSCredentials)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetTLSClientCredentials())
+        .WillOnce(Invoke(&MakeInsecureCredentials))
+        .WillOnce(Invoke(&MakeInsecureCredentials))
+        .WillOnce(Invoke(&MakeCredentialsError));
+
+    PublicPermissionsService service;
+
+    ASSERT_EQ(service.Init("localhost:8012", tlsCredentials, false), aos::ErrorEnum::eNone);
+
+    EXPECT_EQ(service.Reconnect(), aos::ErrorEnum::eNone);
+
+    mStub->SetInstanceIdent("secureApp", "secureUser", 1);
+    mStub->SetPermissions({"secureFunc"});
+
+    aos::InstanceIdent                             instanceIdent;
+    aos::StaticArray<aos::FunctionPermissions, 10> servicePermissions;
+
+    EXPECT_EQ(service.GetPermissions("secret", "funcServer", instanceIdent, servicePermissions), aos::ErrorEnum::eNone);
+    EXPECT_STREQ(instanceIdent.mItemID.CStr(), "secureApp");
+    EXPECT_EQ(servicePermissions.Size(), 1);
+
+    EXPECT_TRUE(service.Reconnect().Is(aos::ErrorEnum::eFailed));
+}

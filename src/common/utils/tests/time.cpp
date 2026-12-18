@@ -171,6 +171,13 @@ TEST_F(TimeTest, ParseDurationSucceeds)
     }
 }
 
+TEST_F(TimeTest, ParseDurationFromEmptyString)
+{
+    auto [duration, error] = ParseDuration("");
+
+    EXPECT_TRUE(error.Is(ErrorEnum::eFailed)) << error.Message();
+}
+
 TEST_F(TimeTest, ParseDurationFromInvalidString)
 {
     std::vector<std::string> tests = {"1#", "1a", "1s1", "sss", "s111", "%12d", "y1y", "/12d"};

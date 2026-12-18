@@ -134,6 +134,58 @@ std::string ReadFile(const std::filesystem::path& path)
     return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 }
 
+void ExecSQL(const std::string& dbPath, const std::string& sql)
+{
+    Poco::Data::Session session("SQLite", dbPath);
+
+    session << sql, Poco::Data::Keywords::now;
+}
+
+aos::sm::networkmanager::InstanceNetworkInfo CreateFullInstanceNetworkInfo()
+{
+    aos::sm::networkmanager::InstanceNetworkInfo info;
+
+    info.mInstanceID = "instance-1";
+    info.mNetworkID  = "network-1";
+    info.mHostIfName = "veth-1";
+
+    auto& config = info.mNetworkConfig;
+
+    config.mInstanceIdent = CreateInstanceIdent("service-1", "subject-1", 2);
+    config.mHostname      = "hostname";
+    config.mIngressKbit   = 100;
+    config.mEgressKbit    = 200;
+    config.mUploadLimit   = 300;
+    config.mDownloadLimit = 400;
+
+    EXPECT_TRUE(config.mAliases.PushBack("alias-1").IsNone());
+    EXPECT_TRUE(config.mAliases.PushBack("alias-2").IsNone());
+    EXPECT_TRUE(config.mExposedPorts.PushBack("8080/tcp").IsNone());
+    EXPECT_TRUE(config.mAllowedConnections.PushBack("service-2/9000/udp").IsNone());
+    EXPECT_TRUE(config.mHosts.PushBack(aos::Host("10.0.0.5", "host-1")).IsNone());
+    EXPECT_TRUE(config.mHosts.PushBack(aos::Host("10.0.0.6", "host-2")).IsNone());
+
+    auto& params = info.mAllocatedParams;
+
+    params.mNetworkID = "network-1";
+    params.mSubnet    = "172.17.0.0/16";
+    params.mIP        = "172.17.0.2";
+
+    EXPECT_TRUE(params.mDNSServers.PushBack("8.8.8.8").IsNone());
+    EXPECT_TRUE(params.mDNSServers.PushBack("1.1.1.1").IsNone());
+
+    aos::FirewallRule rule;
+
+    rule.mDstIP   = "172.18.0.2";
+    rule.mDstPort = "9000";
+    rule.mProto   = "udp";
+    rule.mSrcIP   = "172.17.0.2";
+
+    EXPECT_TRUE(params.mFirewallRules.PushBack(rule).IsNone());
+
+    return info;
+}
+
 } // namespace
 
 /***********************************************************************************************************************
@@ -801,6 +853,314 @@ TEST_F(DatabaseTest, GetRuntimeInstancesExceedsLimit)
 
     auto err = mDB.GetRuntimeInstances("rootfs-runtime", result);
     EXPECT_TRUE(err.Is(aos::ErrorEnum::eNoMemory)) << aos::tests::utils::ErrorToStr(err);
+}
+
+/***********************************************************************************************************************
+ * Tests - serialization of optional and nested fields
+ **********************************************************************************************************************/
+
+TEST_F(DatabaseTest, InstanceInfoWithAllMonitoringRulesRoundTrip)
+{
+    ASSERT_TRUE(mDB.Init(mWorkingDir.string(), mMigrationConfig).IsNone());
+
+    auto instanceInfo = CreateInstanceInfo("service-1", "subject-1", 1);
+
+    instanceInfo.mMonitoringParams.EmplaceValue();
+    instanceInfo.mMonitoringParams.GetValue().mAlertRules.EmplaceValue();
+
+    auto& rules = instanceInfo.mMonitoringParams.GetValue().mAlertRules.GetValue();
+
+    rules.mCPU.EmplaceValue();
+    rules.mCPU.GetValue().mMinThreshold = 10;
+    rules.mCPU.GetValue().mMaxThreshold = 80;
+    rules.mCPU.GetValue().mMinTimeout   = aos::Time::cSeconds * 2;
+
+    rules.mDownload.EmplaceValue();
+    rules.mDownload.GetValue().mMinThreshold = 1000;
+    rules.mDownload.GetValue().mMaxThreshold = 5000000000;
+    rules.mDownload.GetValue().mMinTimeout   = aos::Time::cSeconds * 3;
+
+    rules.mUpload.EmplaceValue();
+    rules.mUpload.GetValue().mMinThreshold = 2000;
+    rules.mUpload.GetValue().mMaxThreshold = 6000;
+    rules.mUpload.GetValue().mMinTimeout   = aos::Time::cSeconds * 4;
+
+    aos::PartitionAlertRule partition;
+
+    partition.mName         = "storage";
+    partition.mMinThreshold = 20;
+    partition.mMaxThreshold = 90;
+    partition.mMinTimeout   = aos::Time::cSeconds * 5;
+
+    ASSERT_TRUE(rules.mPartitions.PushBack(partition).IsNone());
+
+    partition.mName         = "state";
+    partition.mMinThreshold = 30;
+    partition.mMaxThreshold = 95;
+
+    ASSERT_TRUE(rules.mPartitions.PushBack(partition).IsNone());
+
+    // Second instance has monitoring params without alert rules.
+    auto noRulesInfo = CreateInstanceInfo("service-2", "subject-1", 1);
+
+    noRulesInfo.mMonitoringParams.EmplaceValue();
+
+    ASSERT_TRUE(mDB.UpdateInstanceInfo(instanceInfo).IsNone());
+    ASSERT_TRUE(mDB.UpdateInstanceInfo(noRulesInfo).IsNone());
+
+    auto result = std::make_unique<aos::StaticArray<aos::InstanceInfo, 2>>();
+
+    auto err = mDB.GetAllInstancesInfos(*result);
+    ASSERT_TRUE(err.IsNone()) << aos::tests::utils::ErrorToStr(err);
+
+    ASSERT_EQ(result->Size(), 2);
+    EXPECT_EQ((*result)[0], instanceInfo);
+    EXPECT_EQ((*result)[1], noRulesInfo);
+    ASSERT_TRUE((*result)[1].mMonitoringParams.HasValue());
+    EXPECT_FALSE((*result)[1].mMonitoringParams.GetValue().mAlertRules.HasValue());
+}
+
+TEST_F(DatabaseTest, InstanceInfoWithEmptyStoredEnvVars)
+{
+    ASSERT_TRUE(mDB.Init(mWorkingDir.string(), mMigrationConfig).IsNone());
+
+    auto withEnv = CreateInstanceInfo("service-1", "subject-1", 1);
+
+    aos::EnvVar envVar;
+
+    envVar.mName  = "VAR1";
+    envVar.mValue = "value1";
+
+    ASSERT_TRUE(withEnv.mEnvVars.PushBack(envVar).IsNone());
+
+    auto withoutEnv = CreateInstanceInfo("service-2", "subject-1", 1);
+
+    ASSERT_TRUE(mDB.UpdateInstanceInfo(withEnv).IsNone());
+    ASSERT_TRUE(mDB.UpdateInstanceInfo(withoutEnv).IsNone());
+
+    // Rows written by older versions may have empty env vars column.
+    ExecSQL(
+        (mWorkingDir / "servicemanager.db").string(), "UPDATE instances SET envVars = '' WHERE itemID = 'service-2';");
+
+    auto result = std::make_unique<aos::StaticArray<aos::InstanceInfo, 2>>();
+
+    auto err = mDB.GetAllInstancesInfos(*result);
+    ASSERT_TRUE(err.IsNone()) << aos::tests::utils::ErrorToStr(err);
+
+    ASSERT_EQ(result->Size(), 2);
+    EXPECT_EQ((*result)[0], withEnv);
+    EXPECT_EQ((*result)[1].mItemID, withoutEnv.mItemID);
+    EXPECT_TRUE((*result)[1].mEnvVars.IsEmpty());
+}
+
+TEST_F(DatabaseTest, InstanceNetworkInfoWithAllFieldsRoundTrip)
+{
+    ASSERT_TRUE(mDB.Init(mWorkingDir.string(), mMigrationConfig).IsNone());
+
+    const auto info = CreateFullInstanceNetworkInfo();
+
+    ASSERT_TRUE(mDB.AddInstanceNetworkInfo(info).IsNone());
+
+    aos::StaticArray<aos::sm::networkmanager::InstanceNetworkInfo, 1> result;
+
+    auto err = mDB.GetInstanceNetworksInfo(result);
+    ASSERT_TRUE(err.IsNone()) << aos::tests::utils::ErrorToStr(err);
+
+    ASSERT_EQ(result.Size(), 1);
+
+    const auto& config   = result[0].mNetworkConfig;
+    const auto& expected = info.mNetworkConfig;
+
+    EXPECT_EQ(result[0].mInstanceID, info.mInstanceID);
+    EXPECT_EQ(result[0].mNetworkID, info.mNetworkID);
+    EXPECT_EQ(result[0].mHostIfName, info.mHostIfName);
+    EXPECT_EQ(config.mInstanceIdent.mItemID, expected.mInstanceIdent.mItemID);
+    EXPECT_EQ(config.mInstanceIdent.mSubjectID, expected.mInstanceIdent.mSubjectID);
+    EXPECT_EQ(config.mInstanceIdent.mInstance, expected.mInstanceIdent.mInstance);
+    EXPECT_EQ(config.mHostname, expected.mHostname);
+    EXPECT_EQ(config.mIngressKbit, expected.mIngressKbit);
+    EXPECT_EQ(config.mEgressKbit, expected.mEgressKbit);
+    EXPECT_EQ(config.mUploadLimit, expected.mUploadLimit);
+    EXPECT_EQ(config.mDownloadLimit, expected.mDownloadLimit);
+    EXPECT_EQ(config.mAliases, expected.mAliases);
+    EXPECT_EQ(config.mExposedPorts, expected.mExposedPorts);
+    EXPECT_EQ(config.mAllowedConnections, expected.mAllowedConnections);
+    EXPECT_EQ(config.mHosts, expected.mHosts);
+    EXPECT_EQ(result[0].mAllocatedParams, info.mAllocatedParams);
+}
+
+TEST_F(DatabaseTest, InstanceNetworkInfoWithEmptyStoredConfig)
+{
+    ASSERT_TRUE(mDB.Init(mWorkingDir.string(), mMigrationConfig).IsNone());
+
+    const auto info = CreateFullInstanceNetworkInfo();
+
+    ASSERT_TRUE(mDB.AddInstanceNetworkInfo(info).IsNone());
+
+    ExecSQL((mWorkingDir / "servicemanager.db").string(),
+        "UPDATE instancenetwork SET networkConfig = '', allocatedParams = '';");
+
+    aos::StaticArray<aos::sm::networkmanager::InstanceNetworkInfo, 1> result;
+
+    auto err = mDB.GetInstanceNetworksInfo(result);
+    ASSERT_TRUE(err.IsNone()) << aos::tests::utils::ErrorToStr(err);
+
+    ASSERT_EQ(result.Size(), 1);
+    EXPECT_EQ(result[0].mInstanceID, info.mInstanceID);
+    EXPECT_EQ(result[0].mNetworkConfig, aos::sm::networkmanager::InstanceNetworkConfig {});
+    EXPECT_EQ(result[0].mAllocatedParams, aos::InstanceNetworkAllocation {});
+}
+
+/***********************************************************************************************************************
+ * Tests - limits and not found
+ **********************************************************************************************************************/
+
+TEST_F(DatabaseTest, GetNetworksInfoExceedsLimit)
+{
+    ASSERT_TRUE(mDB.Init(mWorkingDir.string(), mMigrationConfig).IsNone());
+
+    ASSERT_TRUE(mDB.AddNetworkInfo({"networkID-1", "subnet", "ip", 1, "vlanIfName", "bridgeIfName"}).IsNone());
+    ASSERT_TRUE(mDB.AddNetworkInfo({"networkID-2", "subnet", "ip", 2, "vlanIfName", "bridgeIfName"}).IsNone());
+
+    aos::StaticArray<aos::sm::networkmanager::NetworkInfo, 1> networks;
+
+    auto err = mDB.GetNetworksInfo(networks);
+    EXPECT_TRUE(err.Is(aos::ErrorEnum::eNoMemory)) << aos::tests::utils::ErrorToStr(err);
+}
+
+TEST_F(DatabaseTest, GetInstanceNetworksInfoExceedsLimit)
+{
+    ASSERT_TRUE(mDB.Init(mWorkingDir.string(), mMigrationConfig).IsNone());
+
+    aos::sm::networkmanager::InstanceNetworkInfo info;
+
+    info.mNetworkID  = "network-1";
+    info.mInstanceID = "instance-1";
+
+    ASSERT_TRUE(mDB.AddInstanceNetworkInfo(info).IsNone());
+
+    info.mInstanceID = "instance-2";
+
+    ASSERT_TRUE(mDB.AddInstanceNetworkInfo(info).IsNone());
+
+    aos::StaticArray<aos::sm::networkmanager::InstanceNetworkInfo, 1> result;
+
+    auto err = mDB.GetInstanceNetworksInfo(result);
+    EXPECT_TRUE(err.Is(aos::ErrorEnum::eNoMemory)) << aos::tests::utils::ErrorToStr(err);
+}
+
+TEST_F(DatabaseTest, RemoveTrafficMonitorDataReturnsNotFound)
+{
+    ASSERT_TRUE(mDB.Init(mWorkingDir.string(), mMigrationConfig).IsNone());
+
+    auto err = mDB.RemoveTrafficMonitorData("unknown");
+    EXPECT_TRUE(err.Is(aos::ErrorEnum::eNotFound)) << aos::tests::utils::ErrorToStr(err);
+}
+
+/***********************************************************************************************************************
+ * Tests - init
+ **********************************************************************************************************************/
+
+TEST_F(DatabaseTest, InitCreatesWorkDirAndIsIdempotent)
+{
+    const auto workDir = mWorkingDir / "nested" / "dir";
+
+    ASSERT_FALSE(std::filesystem::exists(workDir));
+
+    auto err = mDB.Init(workDir.string(), mMigrationConfig);
+    ASSERT_TRUE(err.IsNone()) << aos::tests::utils::ErrorToStr(err);
+
+    EXPECT_TRUE(std::filesystem::exists(workDir / "servicemanager.db"));
+
+    err = mDB.Init(workDir.string(), mMigrationConfig);
+    EXPECT_TRUE(err.IsNone()) << aos::tests::utils::ErrorToStr(err);
+}
+
+TEST_F(DatabaseTest, InitFailsIfWorkDirCanNotBeCreated)
+{
+    const auto file = mWorkingDir / "file";
+
+    std::ofstream(file) << "not a directory";
+
+    // The parent of the work dir is a regular file, so the work dir can't be created.
+    auto err = mDB.Init((file / "workdir").string(), mMigrationConfig);
+    EXPECT_TRUE(err.Is(aos::ErrorEnum::eFailed)) << aos::tests::utils::ErrorToStr(err);
+
+    EXPECT_FALSE(std::filesystem::exists(file / "workdir"));
+}
+
+/***********************************************************************************************************************
+ * Tests - SQL errors
+ **********************************************************************************************************************/
+
+TEST_F(DatabaseTest, MethodsReturnErrorOnMissingTables)
+{
+    ASSERT_TRUE(mDB.Init(mWorkingDir.string(), mMigrationConfig).IsNone());
+
+    const auto dbPath = (mWorkingDir / "servicemanager.db").string();
+
+    for (const auto& table : {"imagemanager_blobs", "instances", "network", "trafficmonitor", "instancenetwork",
+             "config", "runtimeInstances"}) {
+        ExecSQL(dbPath, std::string("DROP TABLE ") + table + ";");
+    }
+
+    const auto ident           = CreateInstanceIdent("service-1", "subject-1", 1);
+    const auto runtimeInstance = CreateRuntimeInstance("rootfs-runtime", "1.0.0");
+    const auto networkInfo     = CreateFullInstanceNetworkInfo();
+
+    auto [used, usedErr] = mDB.IsLayerUsed("sha256:diff");
+    EXPECT_TRUE(usedErr.Is(aos::ErrorEnum::eFailed)) << aos::tests::utils::ErrorToStr(usedErr);
+    EXPECT_FALSE(used);
+
+    auto instances = std::make_unique<aos::StaticArray<aos::InstanceInfo, 1>>();
+
+    EXPECT_TRUE(mDB.GetAllInstancesInfos(*instances).Is(aos::ErrorEnum::eFailed));
+    EXPECT_TRUE(mDB.UpdateInstanceInfo(CreateInstanceInfo("service-1", "subject-1", 1)).Is(aos::ErrorEnum::eFailed));
+    EXPECT_TRUE(mDB.RemoveInstanceInfo(ident).Is(aos::ErrorEnum::eFailed));
+
+    aos::StaticArray<aos::sm::networkmanager::NetworkInfo, 1> networks;
+
+    EXPECT_TRUE(mDB.RemoveNetworkInfo("network-1").Is(aos::ErrorEnum::eFailed));
+    EXPECT_TRUE(mDB.GetNetworksInfo(networks).Is(aos::ErrorEnum::eFailed));
+
+    aos::Time time;
+    uint64_t  value = 0;
+
+    EXPECT_TRUE(mDB.SetTrafficMonitorData("chain", aos::Time::Now(), 1).Is(aos::ErrorEnum::eFailed));
+    EXPECT_TRUE(mDB.GetTrafficMonitorData("chain", time, value).Is(aos::ErrorEnum::eFailed));
+    EXPECT_TRUE(mDB.RemoveTrafficMonitorData("chain").Is(aos::ErrorEnum::eFailed));
+
+    aos::StaticArray<aos::sm::networkmanager::InstanceNetworkInfo, 1> instanceNetworks;
+
+    EXPECT_TRUE(mDB.AddInstanceNetworkInfo(networkInfo).Is(aos::ErrorEnum::eFailed));
+    EXPECT_TRUE(mDB.UpdateInstanceNetworkInfo(networkInfo).Is(aos::ErrorEnum::eFailed));
+    EXPECT_TRUE(mDB.RemoveInstanceNetworkInfo(networkInfo.mInstanceID).Is(aos::ErrorEnum::eFailed));
+    EXPECT_TRUE(mDB.GetInstanceNetworksInfo(instanceNetworks).Is(aos::ErrorEnum::eFailed));
+
+    aos::StaticString<32> cursor;
+
+    EXPECT_TRUE(mDB.SetJournalCursor("cursor").Is(aos::ErrorEnum::eFailed));
+    EXPECT_TRUE(mDB.GetJournalCursor(cursor).Is(aos::ErrorEnum::eFailed));
+
+    aos::StaticArray<aos::sm::launcher::runtimes::RuntimeInstanceData, 1> runtimeInstances;
+
+    EXPECT_TRUE(mDB.AddRuntimeInstance(runtimeInstance).Is(aos::ErrorEnum::eFailed));
+    EXPECT_TRUE(mDB.UpdateRuntimeInstance(runtimeInstance).Is(aos::ErrorEnum::eFailed));
+    EXPECT_TRUE(mDB.RemoveRuntimeInstance(runtimeInstance.mRuntimeID, runtimeInstance).Is(aos::ErrorEnum::eFailed));
+    EXPECT_TRUE(mDB.GetRuntimeInstances(runtimeInstance.mRuntimeID, runtimeInstances).Is(aos::ErrorEnum::eFailed));
+}
+
+TEST_F(DatabaseTest, GetAllInstancesInfosFailsOnInvalidStoredType)
+{
+    ASSERT_TRUE(mDB.Init(mWorkingDir.string(), mMigrationConfig).IsNone());
+
+    ASSERT_TRUE(mDB.UpdateInstanceInfo(CreateInstanceInfo("service-1", "subject-1", 1)).IsNone());
+
+    ExecSQL((mWorkingDir / "servicemanager.db").string(), "UPDATE instances SET type = 'invalid';");
+
+    auto result = std::make_unique<aos::StaticArray<aos::InstanceInfo, 1>>();
+
+    EXPECT_FALSE(mDB.GetAllInstancesInfos(*result).IsNone());
 }
 
 /***********************************************************************************************************************

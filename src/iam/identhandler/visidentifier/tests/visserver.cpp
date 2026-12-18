@@ -96,6 +96,12 @@ void WebSocketRequestHandler::handleRequest(
             LOG_DBG() << "VIS frame received: length = " << n << ", flags = " << flags
                       << ", data = " << frameStr.c_str();
 
+            if (frameStr.find(cVISTestClosePath) != std::string::npos) {
+                ws.shutdown();
+
+                break;
+            }
+
             const auto responseFrame = handleFrame(frameStr);
 
             ws.sendFrame(responseFrame.c_str(), responseFrame.length(), flags);
@@ -129,6 +135,15 @@ void WebSocketRequestHandler::handleRequest(
 
 std::string WebSocketRequestHandler::handleGetRequest(const VISMessage& request)
 {
+    if (request.GetValue<std::string>(VISMessage::cPathTagName) == cVISTestSubscriptionPath) {
+        VISMessage notification(VISAction::EnumType::eSubscriptionNotification);
+
+        notification.SetKeyValue(VISMessage::cSubscriptionIdTagName, "test-subscription-id");
+        notification.SetKeyValue(VISMessage::cValueTagName, "test-value");
+
+        return notification.ToString();
+    }
+
     VISMessage response(VISAction::EnumType::eGet, request.GetValue<std::string>(VISMessage::cRequestIdTagName), "");
 
     Poco::JSON::Array valueArray;

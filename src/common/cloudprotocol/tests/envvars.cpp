@@ -140,4 +140,30 @@ TEST_F(CloudProtocolEnvVars, OverrideEnvVarsStatuses)
     EXPECT_EQ(common::utils::Stringify(json), cJSON);
 }
 
+TEST_F(CloudProtocolEnvVars, OverrideEnvVarsRequestFromJSONErrors)
+{
+    const std::string cLong(100000, 'x');
+
+    auto parse = [](const std::string& body) {
+        auto [jsonVar, parseErr] = common::utils::ParseJson(body);
+        EXPECT_TRUE(parseErr.IsNone()) << body;
+
+        auto request = std::make_unique<OverrideEnvVarsRequest>();
+
+        return FromJSON(common::utils::CaseInsensitiveObjectWrapper(jsonVar), *request);
+    };
+
+    EXPECT_FALSE(parse(R"({"correlationId":")" + cLong + R"(","items":[]})").IsNone());
+
+    std::string items = R"({"correlationId":"id","items":[)";
+
+    for (int i = 0; i < 1000; ++i) {
+        items += R"({"item":{"id":"i"},"subject":{"id":"s"},"instance":0,"variables":[]},)";
+    }
+
+    items.back() = ']';
+
+    EXPECT_FALSE(parse(items + "}").IsNone());
+}
+
 } // namespace aos::common::cloudprotocol

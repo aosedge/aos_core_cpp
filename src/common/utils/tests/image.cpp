@@ -214,4 +214,75 @@ TEST(ImageTest, CalculateDirDigest)
     fs::remove_all(dir);
 }
 
+TEST(ValidateDigestTest, ValidateDigestSha384AndSha512)
+{
+    EXPECT_EQ(ValidateDigest("sha384:" + std::string(96, 'a')), ErrorEnum::eNone);
+    EXPECT_EQ(ValidateDigest("SHA512:" + std::string(128, '0')), ErrorEnum::eNone);
+
+    EXPECT_EQ(ValidateDigest("sha384:" + std::string(64, 'a')), ErrorEnum::eInvalidArgument);
+    EXPECT_EQ(ValidateDigest("sha512:" + std::string(96, 'a')), ErrorEnum::eInvalidArgument);
+}
+
+TEST(ValidateDigestTest, ValidateDigestInvalidCharacters)
+{
+    EXPECT_EQ(ValidateDigest("sha256:" + std::string(63, 'a') + "G"), ErrorEnum::eInvalidArgument);
+    EXPECT_EQ(ValidateDigest("sha256:" + std::string(63, 'a') + "A"), ErrorEnum::eInvalidArgument);
+}
+
+TEST(ValidateDigestTest, ValidateDigestUnsupportedAlgorithm)
+{
+    EXPECT_EQ(ValidateDigest("md5:" + std::string(32, 'a')), ErrorEnum::eInvalidArgument);
+    EXPECT_EQ(ValidateDigest(""), ErrorEnum::eInvalidArgument);
+}
+
+TEST(UnpackTarImageTest, GetUnpackedArchiveSizeArchiveDoesNotExist)
+{
+    auto [size, err] = GetUnpackedArchiveSize("not_existing_archive.tar", false);
+
+    EXPECT_EQ(err, ErrorEnum::eNotFound);
+    EXPECT_EQ(size, 0);
+}
+
+TEST(ImageTest, CalculateDirDigestFailsOnFileNameWithNewLine)
+{
+    const std::string dir = "test_dir_newline";
+
+    fs::remove_all(dir);
+    fs::create_directory(dir);
+
+    std::ofstream(dir + "/new\nline.txt") << "content";
+
+    auto result = CalculateDirDigest(dir);
+
+    EXPECT_EQ(result.mError, ErrorEnum::eInvalidArgument);
+
+    fs::remove_all(dir);
+}
+
+TEST(ImageTest, CalculateDirDigestIsDeterministicAndDependsOnFileNames)
+{
+    const std::string dir = "test_dir_digest";
+
+    fs::remove_all(dir);
+    fs::create_directories(dir + "/sub");
+
+    std::ofstream(dir + "/a.txt") << "a";
+    std::ofstream(dir + "/sub/b.txt") << "b";
+
+    auto first  = CalculateDirDigest(dir);
+    auto second = CalculateDirDigest(dir);
+
+    ASSERT_EQ(first.mError, ErrorEnum::eNone);
+    EXPECT_EQ(first.mValue, second.mValue);
+
+    fs::rename(dir + "/sub/b.txt", dir + "/sub/c.txt");
+
+    auto third = CalculateDirDigest(dir);
+
+    ASSERT_EQ(third.mError, ErrorEnum::eNone);
+    EXPECT_NE(first.mValue, third.mValue);
+
+    fs::remove_all(dir);
+}
+
 } // namespace aos::common::utils

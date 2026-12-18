@@ -5,6 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <filesystem>
+#include <fstream>
+
 #include <gtest/gtest.h>
 
 #include <iam/database/database.hpp>
@@ -493,6 +496,183 @@ TEST_F(DatabaseTest, MigrateVer1To0)
     ASSERT_TRUE(mDB.GetCertInfo(ToArray(cSM), ToArray(cSM), certInfo).IsNone());
     EXPECT_EQ(certInfo.mCertURL.CStr(), cSMVer0URL);
     EXPECT_EQ(certInfo.mKeyURL.CStr(), cSMVer0URL);
+}
+
+TEST_F(DatabaseTest, InitTwiceReturnsNone)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+    EXPECT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    EXPECT_TRUE(mDB.SetNodeInfo(DefaultNodeInfo("node0")).IsNone());
+}
+
+TEST_F(DatabaseTest, InitCreatesWorkingDir)
+{
+    mDatabaseConfig.mWorkingDir = (std::filesystem::path(cWorkingDir) / "sub" / "dir").string();
+
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    EXPECT_TRUE(std::filesystem::exists(std::filesystem::path(mDatabaseConfig.mWorkingDir) / "iamanager.db"));
+}
+
+TEST_F(DatabaseTest, InitFailsIfWorkingDirIsFile)
+{
+    const auto filePath = std::filesystem::path(cWorkingDir) / "file";
+
+    std::ofstream(filePath) << "data";
+
+    mDatabaseConfig.mWorkingDir = (filePath / "dir").string();
+
+    EXPECT_FALSE(mDB.Init(mDatabaseConfig).IsNone());
+}
+
+TEST_F(DatabaseTest, InitFailsOnInvalidMigrationPath)
+{
+    const auto filePath = std::filesystem::path(cWorkingDir) / "file";
+
+    std::ofstream(filePath) << "data";
+
+    mDatabaseConfig.mMigrationPath       = (filePath / "migration").string();
+    mDatabaseConfig.mMergedMigrationPath = (filePath / "merged").string();
+
+    EXPECT_FALSE(mDB.Init(mDatabaseConfig).IsNone());
+}
+
+TEST_F(DatabaseTest, DefaultVersionIsUsed)
+{
+    Database db;
+
+    ASSERT_TRUE(db.Init(mDatabaseConfig).IsNone());
+
+    Poco::Data::Session session("SQLite", (std::filesystem::path(cWorkingDir) / "iamanager.db").string());
+    int                 version = -1;
+
+    session << "SELECT version FROM SchemaVersion;", Poco::Data::Keywords::into(version), Poco::Data::Keywords::now;
+
+    EXPECT_EQ(version, 1);
+}
+
+TEST_F(DatabaseTest, SaveFailsIfNotInitialized)
+{
+    EXPECT_TRUE(mDB.Save().Is(ErrorEnum::eWrongState));
+}
+
+TEST_F(DatabaseTest, SaveInMemoryDatabaseToFile)
+{
+    mDatabaseConfig.mWorkingDir = (std::filesystem::path(cWorkingDir) / "saved").string();
+
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig, true).IsNone());
+    EXPECT_FALSE(std::filesystem::exists(mDatabaseConfig.mWorkingDir));
+
+    const auto nodeInfo = DefaultNodeInfo("node1");
+
+    ASSERT_TRUE(mDB.SetNodeInfo(nodeInfo).IsNone());
+    ASSERT_TRUE(mDB.Save().IsNone());
+
+    EXPECT_TRUE(std::filesystem::exists(std::filesystem::path(mDatabaseConfig.mWorkingDir) / "iamanager.db"));
+
+    TestDatabase fileDB;
+
+    ASSERT_TRUE(fileDB.Init(mDatabaseConfig).IsNone());
+
+    NodeInfo result;
+
+    ASSERT_TRUE(fileDB.GetNodeInfo(nodeInfo.mNodeID, result).IsNone());
+    EXPECT_EQ(result, nodeInfo);
+}
+
+TEST_F(DatabaseTest, SaveFailsIfWorkingDirIsFile)
+{
+    const auto filePath = std::filesystem::path(cWorkingDir) / "file";
+
+    std::ofstream(filePath) << "data";
+
+    mDatabaseConfig.mWorkingDir = (filePath / "dir").string();
+
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig, true).IsNone());
+
+    EXPECT_FALSE(mDB.Save().IsNone());
+}
+
+TEST_F(DatabaseTest, SaveFailsIfDatabaseFileIsDirectory)
+{
+    mDatabaseConfig.mWorkingDir = (std::filesystem::path(cWorkingDir) / "saved").string();
+
+    std::filesystem::create_directories(std::filesystem::path(mDatabaseConfig.mWorkingDir) / "iamanager.db");
+
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig, true).IsNone());
+
+    EXPECT_FALSE(mDB.Save().IsNone());
+}
+
+TEST_F(DatabaseTest, GetNodeInfoNotFound)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    NodeInfo result;
+
+    EXPECT_TRUE(mDB.GetNodeInfo("unknown", result).Is(ErrorEnum::eNotFound));
+}
+
+TEST_F(DatabaseTest, GetNodeInfoWithNullInfo)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    Poco::Data::Session session("SQLite", (std::filesystem::path(cWorkingDir) / "iamanager.db").string());
+
+    session << "INSERT INTO nodeinfo (id, info) VALUES ('node-null', NULL);", Poco::Data::Keywords::now;
+
+    NodeInfo result;
+
+    ASSERT_TRUE(mDB.GetNodeInfo("node-null", result).IsNone());
+    EXPECT_EQ(result.mNodeID, "node-null");
+}
+
+TEST_F(DatabaseTest, GetNodeInfoFailsOnInvalidJSON)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    Poco::Data::Session session("SQLite", (std::filesystem::path(cWorkingDir) / "iamanager.db").string());
+
+    session << "INSERT INTO nodeinfo (id, info) VALUES ('node-bad', 'not a json');", Poco::Data::Keywords::now;
+    session << "INSERT INTO nodeinfo (id, info) VALUES ('node-empty', '{}');", Poco::Data::Keywords::now;
+
+    NodeInfo result;
+
+    EXPECT_FALSE(mDB.GetNodeInfo("node-bad", result).IsNone());
+    EXPECT_FALSE(mDB.GetNodeInfo("node-empty", result).IsNone());
+}
+
+TEST_F(DatabaseTest, OperationsFailIfTablesAreDropped)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    {
+        Poco::Data::Session session("SQLite", (std::filesystem::path(cWorkingDir) / "iamanager.db").string());
+
+        session << "DROP TABLE certificates;", Poco::Data::Keywords::now;
+        session << "DROP TABLE nodeinfo;", Poco::Data::Keywords::now;
+    }
+
+    CertInfo certInfo;
+
+    certInfo.mIssuer  = StringToDN("issuer");
+    certInfo.mSerial  = StringToDN("serial");
+    certInfo.mCertURL = "certURL";
+
+    StaticArray<CertInfo, 2>                        certsInfo;
+    StaticArray<StaticString<cIDLen>, cMaxNumNodes> nodeIDs;
+    NodeInfo                                        nodeInfo;
+
+    EXPECT_FALSE(mDB.AddCertInfo("type", certInfo).IsNone());
+    EXPECT_FALSE(mDB.RemoveCertInfo("type", "certURL").IsNone());
+    EXPECT_FALSE(mDB.RemoveAllCertsInfo("type").IsNone());
+    EXPECT_FALSE(mDB.GetCertInfo(certInfo.mIssuer, certInfo.mSerial, certInfo).IsNone());
+    EXPECT_FALSE(mDB.GetCertsInfo("type", certsInfo).IsNone());
+    EXPECT_FALSE(mDB.SetNodeInfo(DefaultNodeInfo("node0")).IsNone());
+    EXPECT_FALSE(mDB.GetNodeInfo("node0", nodeInfo).IsNone());
+    EXPECT_FALSE(mDB.GetAllNodeIDs(nodeIDs).IsNone());
+    EXPECT_FALSE(mDB.RemoveNodeInfo("node0").IsNone());
 }
 
 } // namespace aos::iam::database

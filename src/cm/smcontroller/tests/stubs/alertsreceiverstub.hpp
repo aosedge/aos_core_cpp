@@ -22,6 +22,18 @@ namespace aos::cm::alerts {
  */
 class ReceiverStub : public ReceiverItf {
 public:
+    /**
+     * Sets error returned by the receive method.
+     *
+     * @param err error.
+     */
+    void SetError(const Error& err)
+    {
+        std::lock_guard lock {mMutex};
+
+        mError = err;
+    }
+
     Error OnAlertReceived(const AlertVariant& alert) override
     {
         std::lock_guard lock {mMutex};
@@ -29,7 +41,7 @@ public:
         mAlerts.push_back(alert.GetValue<SystemAlert>());
         mCV.notify_all();
 
-        return ErrorEnum::eNone;
+        return mError;
     }
 
     Error WaitAlert(const String& nodeID)
@@ -70,6 +82,7 @@ private:
     static constexpr auto cDefaultTimeout = std::chrono::seconds(1);
 
     std::vector<SystemAlert> mAlerts;
+    Error                    mError;
     mutable std::mutex       mMutex;
     std::condition_variable  mCV;
 };

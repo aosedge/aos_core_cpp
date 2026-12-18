@@ -30,22 +30,47 @@ class SMServiceStub final : public smproto::SMService::Service, public smproto::
 public:
     SMServiceStub(const std::string& url) { mServer = CreateServer(url, grpc::InsecureServerCredentials()); }
 
-    ~SMServiceStub()
+    ~SMServiceStub() { Shutdown(); }
+
+    /**
+     * Cancels active streams and shuts the server down, so that clients see the server as unavailable.
+     */
+    void Shutdown()
     {
-        if (mCtx) {
-            mCtx->TryCancel();
+        {
+            std::lock_guard lock {mLock};
+
+            // Calls that are started but not yet registered in the stub check this flag and finish on their own.
+            mShutdown = true;
+
+            if (mCtx) {
+                mCtx->TryCancel();
+            }
+
+            if (mNetworkUpdateContext) {
+                mNetworkUpdateContext->TryCancel();
+            }
+
+            mCV.notify_all();
+        }
+
+        if (mServer) {
+            mServer->Shutdown();
         }
     }
 
     grpc::Status RegisterSM(grpc::ServerContext*                                            context,
         grpc::ServerReaderWriter<smproto::SMIncomingMessages, smproto::SMOutgoingMessages>* stream) override
     {
-        mStream = stream;
-        mCtx    = context;
-
         {
             std::lock_guard lock {mLock};
 
+            if (mShutdown) {
+                return grpc::Status::CANCELLED;
+            }
+
+            mStream     = stream;
+            mCtx        = context;
             mRegistered = true;
             mCV.notify_all();
         }
@@ -110,8 +135,13 @@ public:
             }
         }
 
-        mStream = nullptr;
-        mCtx    = nullptr;
+        std::lock_guard lock {mLock};
+
+        // A reconnected client may already have registered a new stream.
+        if (mStream == stream) {
+            mStream = nullptr;
+            mCtx    = nullptr;
+        }
 
         return grpc::Status::OK;
     }
@@ -128,6 +158,13 @@ public:
             return grpc::Status::OK;
         }
 
+        if (request->digest() == cInvalidBlobDigest) {
+            // SHA256 longer than the Aos blob info can hold.
+            response->set_sha256(std::string(cInvalidSHA256Len, '\x01'));
+
+            return grpc::Status::OK;
+        }
+
         response->add_urls("http://example.com/blobs/" + request->digest());
         response->add_urls("http://mirror.example.com/blobs/" + request->digest());
         response->set_sha256(std::string("\x01\x02\x03\x04", 4));
@@ -137,6 +174,8 @@ public:
     }
 
     static constexpr auto cMissingBlobDigest = "sha256:missing";
+    static constexpr auto cInvalidBlobDigest = "sha256:invalid";
+    static constexpr auto cInvalidSHA256Len  = 128;
 
     grpc::Status GetNodeNetworkParams(grpc::ServerContext*, const smproto::GetNodeNetworkParamsRequest* request,
         smproto::GetNodeNetworkParamsResponse* response) override
@@ -181,11 +220,12 @@ public:
         }
 
         std::unique_lock lock {mLock};
-        while (!context->IsCancelled()) {
+        while (!context->IsCancelled() && !mShutdown) {
             mCV.wait_for(lock, std::chrono::milliseconds(100));
         }
 
-        mNetworkUpdateWriter = nullptr;
+        mNetworkUpdateWriter  = nullptr;
+        mNetworkUpdateContext = nullptr;
 
         return grpc::Status::OK;
     }
@@ -239,11 +279,22 @@ public:
     MOCK_METHOD(void, OnAverageMonitoring, (const smproto::AverageMonitoring&));
     MOCK_METHOD(void, OnLogData, (const smproto::LogData&));
 
+    void SendEmptyMessage() { Write(smproto::SMIncomingMessages {}); }
+
+    void SendRunInstancesRequest(const smproto::RunInstancesRequest& request)
+    {
+        smproto::SMIncomingMessages msg;
+
+        *msg.mutable_run_instances_request() = request;
+
+        Write(msg);
+    }
+
     void SendGetNodeConfigStatus()
     {
         smproto::SMIncomingMessages msg;
         msg.mutable_get_node_config_status();
-        mStream->Write(msg);
+        Write(msg);
     }
 
     void SendCheckNodeConfig(const std::string& nodeConfig, const std::string& version)
@@ -252,7 +303,7 @@ public:
         auto*                       checkConfig = msg.mutable_check_node_config();
         checkConfig->set_node_config(nodeConfig);
         checkConfig->set_version(version);
-        mStream->Write(msg);
+        Write(msg);
     }
 
     void SendSetNodeConfig(const std::string& nodeConfig, const std::string& version)
@@ -261,7 +312,7 @@ public:
         auto*                       setConfig = msg.mutable_set_node_config();
         setConfig->set_node_config(nodeConfig);
         setConfig->set_version(version);
-        mStream->Write(msg);
+        Write(msg);
     }
 
     void SendRunInstancesRequest(const std::vector<smproto::InstanceInfo>& instances)
@@ -273,7 +324,7 @@ public:
             *request->add_instances() = instance;
         }
 
-        mStream->Write(msg);
+        Write(msg);
     }
 
     void SendSystemLogRequest(const std::string& correlationId)
@@ -281,7 +332,7 @@ public:
         smproto::SMIncomingMessages msg;
         auto*                       request = msg.mutable_system_log_request();
         request->set_correlation_id(correlationId);
-        mStream->Write(msg);
+        Write(msg);
     }
 
     void SendInstanceLogRequest(const std::string& correlationId, const std::string& serviceId)
@@ -290,7 +341,7 @@ public:
         auto*                       request = msg.mutable_instance_log_request();
         request->set_correlation_id(correlationId);
         request->mutable_filter()->set_item_id(serviceId);
-        mStream->Write(msg);
+        Write(msg);
     }
 
     void SendInstanceCrashLogRequest(const std::string& correlationId, const std::string& serviceId)
@@ -299,77 +350,91 @@ public:
         auto*                       request = msg.mutable_instance_crash_log_request();
         request->set_correlation_id(correlationId);
         request->mutable_filter()->set_item_id(serviceId);
-        mStream->Write(msg);
+        Write(msg);
     }
 
     void SendGetAverageMonitoring()
     {
         smproto::SMIncomingMessages msg;
         msg.mutable_get_average_monitoring();
-        mStream->Write(msg);
+        Write(msg);
     }
 
     void SendConnectionStatus(smproto::ConnectionEnum status)
     {
         smproto::SMIncomingMessages msg;
         msg.mutable_connection_status()->set_cloud_status(status);
-        mStream->Write(msg);
+        Write(msg);
     }
 
-    void WaitRegistered(const std::chrono::seconds& timeout = std::chrono::seconds(4))
+    bool WaitRegistered(const std::chrono::seconds& timeout = std::chrono::seconds(4))
     {
         std::unique_lock lock {mLock};
 
-        mCV.wait_for(lock, timeout, [this] { return mRegistered; });
-        mRegistered = false;
+        auto received = mCV.wait_for(lock, timeout, [this] { return mRegistered; });
+        mRegistered   = false;
+
+        return received;
     }
 
-    void WaitSMInfo(const std::chrono::seconds& timeout = std::chrono::seconds(4))
+    bool WaitSMInfo(const std::chrono::seconds& timeout = std::chrono::seconds(4))
     {
         std::unique_lock lock {mLock};
 
-        mCV.wait_for(lock, timeout, [this] { return mSMInfoReceived; });
+        auto received   = mCV.wait_for(lock, timeout, [this] { return mSMInfoReceived; });
         mSMInfoReceived = false;
+
+        return received;
     }
 
-    void WaitNodeInstancesStatus(const std::chrono::seconds& timeout = std::chrono::seconds(4))
+    bool WaitNodeInstancesStatus(const std::chrono::seconds& timeout = std::chrono::seconds(4))
     {
         std::unique_lock lock {mLock};
 
-        mCV.wait_for(lock, timeout, [this] { return mNodeInstancesStatusReceived; });
+        auto received                = mCV.wait_for(lock, timeout, [this] { return mNodeInstancesStatusReceived; });
         mNodeInstancesStatusReceived = false;
+
+        return received;
     }
 
-    void WaitUpdateInstancesStatus(const std::chrono::seconds& timeout = std::chrono::seconds(4))
+    bool WaitUpdateInstancesStatus(const std::chrono::seconds& timeout = std::chrono::seconds(4))
     {
         std::unique_lock lock {mLock};
 
-        mCV.wait_for(lock, timeout, [this] { return mUpdateInstancesStatusReceived; });
+        auto received                  = mCV.wait_for(lock, timeout, [this] { return mUpdateInstancesStatusReceived; });
         mUpdateInstancesStatusReceived = false;
+
+        return received;
     }
 
-    void WaitInstantMonitoring(const std::chrono::seconds& timeout = std::chrono::seconds(4))
+    bool WaitInstantMonitoring(const std::chrono::seconds& timeout = std::chrono::seconds(4))
     {
         std::unique_lock lock {mLock};
 
-        mCV.wait_for(lock, timeout, [this] { return mInstantMonitoringReceived; });
+        auto received              = mCV.wait_for(lock, timeout, [this] { return mInstantMonitoringReceived; });
         mInstantMonitoringReceived = false;
+
+        return received;
     }
 
-    void WaitAlert(const std::chrono::seconds& timeout = std::chrono::seconds(4))
+    bool WaitAlert(const std::chrono::seconds& timeout = std::chrono::seconds(4))
     {
         std::unique_lock lock {mLock};
 
-        mCV.wait_for(lock, timeout, [this] { return mAlertReceived; });
+        auto received  = mCV.wait_for(lock, timeout, [this] { return mAlertReceived; });
         mAlertReceived = false;
+
+        return received;
     }
 
-    void WaitNodeConfigStatus(const std::chrono::seconds& timeout = std::chrono::seconds(4))
+    bool WaitNodeConfigStatus(const std::chrono::seconds& timeout = std::chrono::seconds(4))
     {
         std::unique_lock lock {mLock};
 
-        mCV.wait_for(lock, timeout, [this] { return mNodeConfigStatusReceived; });
+        auto received             = mCV.wait_for(lock, timeout, [this] { return mNodeConfigStatusReceived; });
         mNodeConfigStatusReceived = false;
+
+        return received;
     }
 
     bool WaitRunInstancesResponse(const std::chrono::seconds& timeout = std::chrono::seconds(4))
@@ -382,23 +447,36 @@ public:
         return received;
     }
 
-    void WaitAverageMonitoring(const std::chrono::seconds& timeout = std::chrono::seconds(4))
+    bool WaitAverageMonitoring(const std::chrono::seconds& timeout = std::chrono::seconds(4))
     {
         std::unique_lock lock {mLock};
 
-        mCV.wait_for(lock, timeout, [this] { return mAverageMonitoringReceived; });
+        auto received              = mCV.wait_for(lock, timeout, [this] { return mAverageMonitoringReceived; });
         mAverageMonitoringReceived = false;
+
+        return received;
     }
 
-    void WaitLogData(const std::chrono::seconds& timeout = std::chrono::seconds(4))
+    bool WaitLogData(const std::chrono::seconds& timeout = std::chrono::seconds(4))
     {
         std::unique_lock lock {mLock};
 
-        mCV.wait_for(lock, timeout, [this] { return mLogDataReceived; });
+        auto received    = mCV.wait_for(lock, timeout, [this] { return mLogDataReceived; });
         mLogDataReceived = false;
+
+        return received;
     }
 
 private:
+    void Write(const smproto::SMIncomingMessages& msg)
+    {
+        std::lock_guard lock {mLock};
+
+        if (mStream) {
+            mStream->Write(msg);
+        }
+    }
+
     std::unique_ptr<grpc::Server> CreateServer(
         const std::string& addr, const std::shared_ptr<grpc::ServerCredentials>& credentials)
     {
@@ -419,6 +497,7 @@ private:
     std::mutex              mLock;
     std::condition_variable mCV;
 
+    bool                          mShutdown {};
     bool                          mRegistered {};
     bool                          mSMInfoReceived {};
     bool                          mNodeInstancesStatusReceived {};

@@ -10,7 +10,7 @@ set(TARGET_NAME networkmanager_test)
 # Sources
 # ######################################################################################################################
 
-set(SOURCES networkmanager.cpp)
+set(SOURCES dnsserver.cpp ipsubnet.cpp netpool.cpp networkmanager.cpp)
 
 # ######################################################################################################################
 # Libraries

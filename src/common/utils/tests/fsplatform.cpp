@@ -280,4 +280,74 @@ TEST(FSPlatformTest, SyncInvalidPath)
     EXPECT_EQ(err.Code(), ENOENT) << "Expected ENOENT, got: " << tests::utils::ErrorToStr(err);
 }
 
+TEST(FSPlatformTest, GetMountPoint)
+{
+    tests::utils::InitLog();
+
+    FSPlatform fsPlatform;
+
+    auto [mountPoint, err] = fsPlatform.GetMountPoint(String("/proc"));
+
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+    EXPECT_EQ(std::string(mountPoint.CStr()).rfind("/proc", 0), 0u) << mountPoint.CStr();
+
+    auto [missing, missingErr] = fsPlatform.GetMountPoint(String("/nonexistent/path"));
+
+    EXPECT_TRUE(missingErr.Is(ErrorEnum::eNotFound)) << tests::utils::ErrorToStr(missingErr);
+    EXPECT_TRUE(missing.IsEmpty());
+}
+
+TEST(FSPlatformTest, GetSizes)
+{
+    tests::utils::InitLog();
+
+    FSPlatform fsPlatform;
+
+    const auto dir = std::filesystem::temp_directory_path() / "fsplatform-sizes-test";
+
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / "sub");
+
+    {
+        std::ofstream(dir / "file1.bin") << std::string(100, 'a');
+        std::ofstream(dir / "sub" / "file2.bin") << std::string(50, 'b');
+    }
+
+    auto [total, totalErr] = fsPlatform.GetTotalSize(dir.c_str());
+    EXPECT_TRUE(totalErr.IsNone()) << tests::utils::ErrorToStr(totalErr);
+    EXPECT_GT(total, 0u);
+
+    auto [available, availableErr] = fsPlatform.GetAvailableSize(dir.c_str());
+    EXPECT_TRUE(availableErr.IsNone()) << tests::utils::ErrorToStr(availableErr);
+    EXPECT_LE(available, total);
+
+    auto [dirSize, dirSizeErr] = fsPlatform.GetDirSize(dir.c_str());
+    EXPECT_TRUE(dirSizeErr.IsNone()) << tests::utils::ErrorToStr(dirSizeErr);
+    EXPECT_EQ(dirSize, 150u);
+
+    const auto missing = (dir / "missing").string();
+
+    EXPECT_TRUE(fsPlatform.GetTotalSize(missing.c_str()).mError.Is(ErrorEnum::eNotFound));
+    EXPECT_TRUE(fsPlatform.GetAvailableSize(missing.c_str()).mError.Is(ErrorEnum::eNotFound));
+    EXPECT_TRUE(fsPlatform.GetDirSize(missing.c_str()).mError.Is(ErrorEnum::eNotSupported));
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST(FSPlatformTest, SetUserQuota)
+{
+    tests::utils::InitLog();
+
+    FSPlatform fsPlatform;
+
+    // Zero quota means no quota: nothing to do.
+    EXPECT_TRUE(fsPlatform.SetUserQuota(String("/nonexistent/path"), 1000, 0).IsNone());
+
+    // Unknown path.
+    EXPECT_TRUE(fsPlatform.SetUserQuota(String("/nonexistent/path"), 1000, 4096).Is(ErrorEnum::eNotFound));
+
+    // The device of /proc is not a block device, so quotactl fails whatever the privileges are.
+    EXPECT_TRUE(fsPlatform.SetUserQuota(String("/proc"), 1000, 4096).Is(ErrorEnum::eFailed));
+}
+
 } // namespace aos::common::utils::test

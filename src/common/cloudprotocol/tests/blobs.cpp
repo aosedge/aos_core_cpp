@@ -135,4 +135,36 @@ TEST_F(CloudProtocolBlobs, BlobURLsInfo)
     EXPECT_STREQ(image.mSignInfo->mOCSPValues[1].CStr(), "ocspValue2");
 }
 
+TEST_F(CloudProtocolBlobs, BlobURLsInfoFromJSONErrors)
+{
+    const std::string cLong(100000, 'x');
+
+    auto parse = [](const std::string& body) {
+        auto [jsonVar, parseErr] = common::utils::ParseJson(body);
+        EXPECT_TRUE(parseErr.IsNone()) << body;
+
+        auto info = std::make_unique<BlobURLsInfo>();
+
+        return FromJSON(common::utils::CaseInsensitiveObjectWrapper(jsonVar), *info);
+    };
+
+    EXPECT_FALSE(parse(R"({"correlationId":")" + cLong + R"(","items":[]})").IsNone());
+
+    // SignInfo without trusted timestamp.
+    EXPECT_FALSE(parse(R"({"correlationId":"id","items":[{"digest":"sha256:1","urls":["u"],"sha256":"00","size":1,)"
+                       R"("signInfo":{"chainName":"c","alg":"a","value":"AA==","ocspValues":[]}}]})")
+                     .IsNone());
+
+    // Too many items.
+    std::string items = R"({"correlationId":"id","items":[)";
+
+    for (int i = 0; i < 1000; ++i) {
+        items += R"({"digest":"sha256:1","urls":["u"],"sha256":"00","size":1},)";
+    }
+
+    items.back() = ']';
+
+    EXPECT_FALSE(parse(items + "}").IsNone());
+}
+
 } // namespace aos::common::cloudprotocol

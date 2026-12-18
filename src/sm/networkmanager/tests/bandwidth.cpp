@@ -166,6 +166,78 @@ TEST_F(BandwidthTest, ApplyRollsBackOnTBFFailure)
 }
 
 /***********************************************************************************************************************
+ * Apply failures
+ **********************************************************************************************************************/
+
+TEST_F(BandwidthTest, ApplyFailsOnIngressTBFFailure)
+{
+    BandwidthParams params {};
+    params.mIngressRate  = cIngressRate;
+    params.mIngressBurst = cBurst;
+    params.mEgressRate   = cEgressRate;
+    params.mEgressBurst  = cBurst;
+
+    // Nothing was installed, so there is nothing to roll back.
+    EXPECT_CALL(mTC, AddRootTBFQDisc(String(cHostIfName), _)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+
+    EXPECT_FALSE(mBandwidth.Apply(cHostIfName, params).IsNone());
+}
+
+TEST_F(BandwidthTest, ApplyRollsBackIFBOnSetupLinkFailure)
+{
+    BandwidthParams params {};
+    params.mEgressRate  = cEgressRate;
+    params.mEgressBurst = cBurst;
+
+    InSequence seq;
+    EXPECT_CALL(mIfFactory, CreateLink(String(cIFBName), String("ifb"))).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mIfMgr, SetupLink(String(cIFBName), _)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+    EXPECT_CALL(mIfMgr, DeleteLink(String(cIFBName))).WillOnce(Return(ErrorEnum::eNone));
+
+    EXPECT_FALSE(mBandwidth.Apply(cHostIfName, params).IsNone());
+}
+
+TEST_F(BandwidthTest, ApplyRollsBackOnMirredFilterFailure)
+{
+    BandwidthParams params {};
+    params.mEgressRate  = cEgressRate;
+    params.mEgressBurst = cBurst;
+
+    InSequence seq;
+    EXPECT_CALL(mIfFactory, CreateLink(String(cIFBName), String("ifb"))).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mIfMgr, SetupLink(String(cIFBName), _)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mTC, AddIngressQDisc(String(cHostIfName))).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mTC, AddIngressMirredFilter(String(cHostIfName), String(cIFBName)))
+        .WillOnce(Return(Error(ErrorEnum::eFailed)));
+    EXPECT_CALL(mTC, DelIngressQDisc(String(cHostIfName))).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mIfMgr, DeleteLink(String(cIFBName))).WillOnce(Return(ErrorEnum::eNone));
+
+    EXPECT_FALSE(mBandwidth.Apply(cHostIfName, params).IsNone());
+}
+
+TEST_F(BandwidthTest, ApplyReturnsOriginalErrorIfRollbackFails)
+{
+    BandwidthParams params {};
+    params.mIngressRate  = cIngressRate;
+    params.mIngressBurst = cBurst;
+    params.mEgressRate   = cEgressRate;
+    params.mEgressBurst  = cBurst;
+
+    InSequence seq;
+    EXPECT_CALL(mTC, AddRootTBFQDisc(String(cHostIfName), _)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mIfFactory, CreateLink(String(cIFBName), String("ifb"))).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mIfMgr, SetupLink(String(cIFBName), _)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mTC, AddIngressQDisc(String(cHostIfName))).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mTC, AddIngressMirredFilter(String(cHostIfName), String(cIFBName))).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mTC, AddRootTBFQDisc(String(cIFBName), _)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+    EXPECT_CALL(mTC, DelIngressQDisc(String(cHostIfName))).WillOnce(Return(Error(ErrorEnum::eRuntime)));
+    EXPECT_CALL(mIfMgr, DeleteLink(String(cIFBName))).WillOnce(Return(Error(ErrorEnum::eRuntime)));
+    EXPECT_CALL(mTC, DelRootTBFQDisc(String(cHostIfName))).WillOnce(Return(Error(ErrorEnum::eRuntime)));
+
+    EXPECT_TRUE(mBandwidth.Apply(cHostIfName, params).Is(ErrorEnum::eFailed));
+}
+
+/***********************************************************************************************************************
  * Clear
  **********************************************************************************************************************/
 

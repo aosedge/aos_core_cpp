@@ -363,6 +363,16 @@ protected:
         return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     }
 
+    // Executes SQL through a second session opened on the same database file.
+    void ExecSQL(const std::string& sql) const
+    {
+        Poco::Data::Session session("SQLite", (std::filesystem::path(mDatabaseConfig.mWorkingDir) / "cm.db").string());
+
+        session << sql, Poco::Data::Keywords::now;
+    }
+
+    void DropTable(const std::string& name) const { ExecSQL("DROP TABLE " + name + ";"); }
+
 protected:
     static constexpr auto cWorkingDir          = "cm_database_test";
     static constexpr auto cMigrationPath       = "cm_database_test/migration";
@@ -1508,6 +1518,294 @@ TEST_F(CMDatabaseTest, MigratesSchemaVersion4UpAndDown)
         Poco::Data::Keywords::now;
 
     EXPECT_EQ(count, 2U);
+}
+
+/***********************************************************************************************************************
+ * Error path tests
+ **********************************************************************************************************************/
+
+TEST_F(CMDatabaseTest, InitTwiceIsNoop)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+}
+
+TEST_F(CMDatabaseTest, InitFailsIfWorkingDirIsFile)
+{
+    std::filesystem::create_directories(cWorkingDir);
+
+    std::ofstream(std::string(cWorkingDir) + "/file") << "data";
+
+    mDatabaseConfig.mWorkingDir = std::string(cWorkingDir) + "/file/sub";
+
+    EXPECT_FALSE(mDB.Init(mDatabaseConfig).IsNone());
+}
+
+TEST_F(CMDatabaseTest, StorageStateFailsIfTableMissing)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    auto info = CreateStorageStateInstanceInfo("service1", "subject1", 0, 1024, 512);
+
+    DropTable("storagestate");
+
+    storagestate::InstanceInfo                 result;
+    StaticArray<storagestate::InstanceInfo, 2> all;
+
+    EXPECT_FALSE(mDB.AddStorageStateInfo(info).IsNone());
+    EXPECT_FALSE(mDB.RemoveStorageStateInfo(info.mInstanceIdent).IsNone());
+    EXPECT_FALSE(mDB.GetAllStorageStateInfo(all).IsNone());
+    EXPECT_FALSE(mDB.GetStorageStateInfo(info.mInstanceIdent, result).IsNone());
+    EXPECT_FALSE(mDB.UpdateStorageStateInfo(info).IsNone());
+}
+
+TEST_F(CMDatabaseTest, StorageStateNotFound)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    auto                       info = CreateStorageStateInstanceInfo("service1", "subject1", 0, 1024, 512);
+    storagestate::InstanceInfo result;
+
+    EXPECT_TRUE(mDB.RemoveStorageStateInfo(info.mInstanceIdent).Is(ErrorEnum::eNotFound));
+    EXPECT_TRUE(mDB.GetStorageStateInfo(info.mInstanceIdent, result).Is(ErrorEnum::eNotFound));
+    EXPECT_TRUE(mDB.UpdateStorageStateInfo(info).Is(ErrorEnum::eNotFound));
+}
+
+TEST_F(CMDatabaseTest, NetworkManagerFailsIfTablesMissing)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    auto network  = CreateNetwork("network1", "172.17.0.0/16", 1000);
+    auto host     = CreateHost("node1", "172.17.0.2");
+    auto instance = CreateInstance("service1", "subject1", 0, "network1", "node1", "172.17.0.3");
+    auto pending  = CreatePendingConnection(
+        "service1", "subject1", 0, "node1", "network1", "172.17.0.3", "172.17.0.0/24", "target", "80", "tcp");
+
+    DropTable("networkmanager_instances");
+    DropTable("hosts");
+    DropTable("networks");
+    DropTable("pending_connections");
+
+    StaticArray<networkmanager::Network, 2>           networks;
+    StaticArray<networkmanager::Host, 2>              hosts;
+    StaticArray<networkmanager::Instance, 2>          instances;
+    StaticArray<networkmanager::PendingConnection, 2> connections;
+
+    EXPECT_FALSE(mDB.AddNetwork(network).IsNone());
+    EXPECT_FALSE(mDB.AddHost("network1", host).IsNone());
+    EXPECT_FALSE(mDB.AddInstance(instance).IsNone());
+    EXPECT_FALSE(mDB.UpdateInstanceHosts(instance.mInstanceIdent, instance.mHosts).IsNone());
+    EXPECT_FALSE(mDB.GetNetworks(networks).IsNone());
+    EXPECT_FALSE(mDB.GetHosts("network1", hosts).IsNone());
+    EXPECT_FALSE(mDB.GetInstances("network1", "node1", instances).IsNone());
+    EXPECT_FALSE(mDB.RemoveNetwork("network1").IsNone());
+    EXPECT_FALSE(mDB.RemoveHost("network1", "node1").IsNone());
+    EXPECT_FALSE(mDB.RemoveNetworkInstance(instance.mInstanceIdent).IsNone());
+    EXPECT_FALSE(mDB.AddPendingConnection(pending).IsNone());
+    EXPECT_FALSE(mDB.GetPendingConnectionsByTarget("target", connections).IsNone());
+    EXPECT_FALSE(mDB.GetAllPendingConnections(connections).IsNone());
+    EXPECT_FALSE(mDB.RemovePendingConnection(pending).IsNone());
+    EXPECT_FALSE(mDB.RemovePendingConnections(pending.mRequesterIdent).IsNone());
+}
+
+TEST_F(CMDatabaseTest, NetworkManagerRemoveNotFound)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    EXPECT_TRUE(mDB.RemoveNetwork("unknown").Is(ErrorEnum::eNotFound));
+    EXPECT_TRUE(mDB.RemoveHost("unknown", "node").Is(ErrorEnum::eNotFound));
+    EXPECT_TRUE(mDB.RemoveNetworkInstance(CreateInstanceIdent("service1", "subject1", 0)).Is(ErrorEnum::eNotFound));
+}
+
+TEST_F(CMDatabaseTest, NetworkManagerCorruptedInstanceRowFails)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    ASSERT_TRUE(mDB.AddNetwork(CreateNetwork("network1", "172.17.0.0/16", 1000)).IsNone());
+    ASSERT_TRUE(mDB.AddHost("network1", CreateHost("node1", "172.17.0.2")).IsNone());
+    ASSERT_TRUE(mDB.AddInstance(CreateInstance("service1", "subject1", 0, "network1", "node1", "172.17.0.3")).IsNone());
+
+    StaticArray<networkmanager::Instance, 2> instances;
+
+    for (const auto* column : {"exposedPorts", "dnsServers", "hostnames"}) {
+        ASSERT_TRUE(mDB.GetInstances("network1", "node1", instances).IsNone());
+
+        ExecSQL(std::string("UPDATE networkmanager_instances SET ") + column + " = 'not a json';");
+
+        EXPECT_FALSE(mDB.GetInstances("network1", "node1", instances).IsNone()) << column;
+
+        ExecSQL(std::string("UPDATE networkmanager_instances SET ") + column + " = '[]';");
+    }
+
+    EXPECT_TRUE(mDB.GetInstances("network1", "node1", instances).IsNone());
+}
+
+TEST_F(CMDatabaseTest, NetworkManagerGetFailsIfResultDoesNotFit)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    ASSERT_TRUE(mDB.AddNetwork(CreateNetwork("network1", "172.17.0.0/16", 1000)).IsNone());
+    ASSERT_TRUE(mDB.AddNetwork(CreateNetwork("network2", "172.18.0.0/16", 2000)).IsNone());
+    ASSERT_TRUE(mDB.AddHost("network1", CreateHost("node1", "172.17.0.2")).IsNone());
+    ASSERT_TRUE(mDB.AddHost("network1", CreateHost("node2", "172.17.0.3")).IsNone());
+    ASSERT_TRUE(mDB.AddInstance(CreateInstance("service1", "subject1", 0, "network1", "node1", "172.17.0.4")).IsNone());
+    ASSERT_TRUE(mDB.AddInstance(CreateInstance("service1", "subject1", 1, "network1", "node1", "172.17.0.5")).IsNone());
+
+    auto pending1 = CreatePendingConnection(
+        "service1", "subject1", 0, "node1", "network1", "172.17.0.4", "172.17.0.0/24", "target", "80", "tcp");
+    auto pending2 = CreatePendingConnection(
+        "service1", "subject1", 1, "node1", "network1", "172.17.0.5", "172.17.0.0/24", "target", "80", "tcp");
+
+    ASSERT_TRUE(mDB.AddPendingConnection(pending1).IsNone());
+    ASSERT_TRUE(mDB.AddPendingConnection(pending2).IsNone());
+
+    StaticArray<networkmanager::Network, 1>           networks;
+    StaticArray<networkmanager::Host, 1>              hosts;
+    StaticArray<networkmanager::Instance, 1>          instances;
+    StaticArray<networkmanager::PendingConnection, 1> connections;
+
+    EXPECT_FALSE(mDB.GetNetworks(networks).IsNone());
+    EXPECT_FALSE(mDB.GetHosts("network1", hosts).IsNone());
+    EXPECT_FALSE(mDB.GetInstances("network1", "node1", instances).IsNone());
+    EXPECT_FALSE(mDB.GetPendingConnectionsByTarget("target", connections).IsNone());
+    EXPECT_FALSE(mDB.GetAllPendingConnections(connections).IsNone());
+}
+
+TEST_F(CMDatabaseTest, LauncherFailsIfTablesMissing)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    auto info = CreateLauncherInstanceInfo("service1", "subject1", 0, "sha256:manifest", "node1");
+
+    DropTable("launcher_instances");
+    DropTable("launcher_override_envvars");
+    DropTable("launcher_run_requests");
+
+    StaticArray<launcher::InstanceInfo, 2>       instances;
+    OverrideEnvVarsRequest                       envVars;
+    StaticArray<launcher::RunInstanceRequest, 1> requests;
+
+    EXPECT_FALSE(mDB.AddInstance(info).IsNone());
+    EXPECT_FALSE(mDB.UpdateInstance(info).IsNone());
+    EXPECT_FALSE(mDB.LoadActiveInstances(instances).IsNone());
+    EXPECT_FALSE(mDB.RemoveInstance(info.mInstanceIdent).IsNone());
+    EXPECT_FALSE(mDB.SaveOverrideEnvVars(envVars).IsNone());
+    EXPECT_FALSE(mDB.LoadOverrideEnvVars(envVars).IsNone());
+    EXPECT_FALSE(mDB.LoadRunRequests(requests).IsNone());
+    EXPECT_FALSE(mDB.SaveRunRequests(requests).IsNone());
+}
+
+TEST_F(CMDatabaseTest, LauncherNotFound)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    auto info = CreateLauncherInstanceInfo("service1", "subject1", 0, "sha256:manifest", "node1");
+
+    EXPECT_TRUE(mDB.UpdateInstance(info).Is(ErrorEnum::eNotFound));
+    EXPECT_TRUE(mDB.RemoveInstance(info.mInstanceIdent).Is(ErrorEnum::eNotFound));
+}
+
+TEST_F(CMDatabaseTest, LauncherLoadFailsIfResultDoesNotFit)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    ASSERT_TRUE(mDB.AddInstance(CreateLauncherInstanceInfo("service1", "subject1", 0, "sha256:m1", "node1")).IsNone());
+    ASSERT_TRUE(mDB.AddInstance(CreateLauncherInstanceInfo("service1", "subject1", 1, "sha256:m2", "node1")).IsNone());
+
+    StaticArray<launcher::InstanceInfo, 1> instances;
+
+    EXPECT_FALSE(mDB.LoadActiveInstances(instances).IsNone());
+
+    OverrideEnvVarsRequest request;
+
+    AOS_ERROR_CHECK_AND_THROW(request.mItems.PushBack(CreateEnvVarsInstanceInfo("service1", "subject1", 0)), "item");
+    AOS_ERROR_CHECK_AND_THROW(request.mItems.PushBack(CreateEnvVarsInstanceInfo("service2", "subject1", 0)), "item");
+
+    ASSERT_TRUE(mDB.SaveOverrideEnvVars(request).IsNone());
+
+    // Both items fit into OverrideEnvVarsRequest, so corrupt the stored JSON to exercise the parse failure instead.
+    ExecSQL("UPDATE launcher_override_envvars SET variables = 'not a json';");
+
+    OverrideEnvVarsRequest loaded;
+
+    EXPECT_FALSE(mDB.LoadOverrideEnvVars(loaded).IsNone());
+
+    ExecSQL("UPDATE launcher_override_envvars SET variables = '{}';");
+
+    EXPECT_FALSE(mDB.LoadOverrideEnvVars(loaded).IsNone());
+
+    ExecSQL("UPDATE launcher_override_envvars SET variables = '[{\"name\":\"a\"}]';");
+
+    EXPECT_FALSE(mDB.LoadOverrideEnvVars(loaded).IsNone());
+
+    auto requests = std::make_unique<StaticArray<launcher::RunInstanceRequest, 2>>();
+
+    AOS_ERROR_CHECK_AND_THROW(requests->PushBack(CreateRunInstanceRequest("service1", UpdateItemTypeEnum::eService,
+                                  "1.0.0", "owner1", "subject1", SubjectTypeEnum::eUser, true, 10, 2, {"l1"})),
+        "request");
+    AOS_ERROR_CHECK_AND_THROW(requests->PushBack(CreateRunInstanceRequest("service2", UpdateItemTypeEnum::eService,
+                                  "1.0.0", "owner1", "subject1", SubjectTypeEnum::eUser, true, 10, 2, {"l1"})),
+        "request");
+
+    ASSERT_TRUE(mDB.SaveRunRequests(*requests).IsNone());
+
+    StaticArray<launcher::RunInstanceRequest, 1> small;
+
+    EXPECT_FALSE(mDB.LoadRunRequests(small).IsNone());
+
+    ExecSQL("UPDATE launcher_run_requests SET labels = 'not a json';");
+
+    EXPECT_FALSE(mDB.LoadRunRequests(*requests).IsNone());
+
+    ExecSQL("UPDATE launcher_instances SET labels = 'not a json';");
+
+    StaticArray<launcher::InstanceInfo, 4> allInstances;
+
+    EXPECT_FALSE(mDB.LoadActiveInstances(allInstances).IsNone());
+}
+
+TEST_F(CMDatabaseTest, UpdateManagerFailsIfTableMissing)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    DropTable("updatemanager");
+
+    DesiredStatus desiredStatus;
+
+    EXPECT_FALSE(mDB.StoreDesiredStatus(desiredStatus).IsNone());
+    EXPECT_FALSE(mDB.StoreUpdateState(updatemanager::UpdateStateEnum::eDownloading).IsNone());
+    EXPECT_FALSE(mDB.GetDesiredStatus(desiredStatus).IsNone());
+    EXPECT_FALSE(mDB.GetUpdateState().mError.IsNone());
+}
+
+TEST_F(CMDatabaseTest, UpdateManagerNotFoundIfNoRows)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    ExecSQL("DELETE FROM updatemanager;");
+
+    DesiredStatus desiredStatus;
+
+    EXPECT_TRUE(mDB.StoreDesiredStatus(desiredStatus).Is(ErrorEnum::eNotFound));
+    EXPECT_TRUE(mDB.StoreUpdateState(updatemanager::UpdateStateEnum::eDownloading).Is(ErrorEnum::eNotFound));
+    EXPECT_TRUE(mDB.GetDesiredStatus(desiredStatus).Is(ErrorEnum::eNotFound));
+    EXPECT_TRUE(mDB.GetUpdateState().mError.Is(ErrorEnum::eNotFound));
+}
+
+TEST_F(CMDatabaseTest, UpdateManagerCorruptedRowFails)
+{
+    ASSERT_TRUE(mDB.Init(mDatabaseConfig).IsNone());
+
+    ExecSQL("UPDATE updatemanager SET desiredStatus = 'not a json', updateState = 'unknown state';");
+
+    DesiredStatus desiredStatus;
+
+    EXPECT_FALSE(mDB.GetDesiredStatus(desiredStatus).IsNone());
+
+    auto [state, err] = mDB.GetUpdateState();
+
+    EXPECT_FALSE(err.IsNone());
+    EXPECT_EQ(state, updatemanager::UpdateStateEnum::eNone);
 }
 
 } // namespace aos::cm::database

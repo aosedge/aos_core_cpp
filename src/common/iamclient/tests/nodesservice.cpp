@@ -101,3 +101,52 @@ TEST_F(NodesServiceTest, Reconnect)
 
     EXPECT_STREQ(mStub->GetLastNodeID().c_str(), "node3");
 }
+
+TEST_F(NodesServiceTest, MethodsFailIfServerUnavailable)
+{
+    mStub.reset();
+
+    EXPECT_TRUE(mService->PauseNode("node1").Is(aos::ErrorEnum::eRuntime));
+    EXPECT_TRUE(mService->ResumeNode("node1").Is(aos::ErrorEnum::eRuntime));
+}
+
+TEST_F(NodesServiceTest, InitWithMTLSCredentials)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetMTLSClientCredentials(_)).WillOnce(Invoke([](const aos::String& certStorage) {
+        EXPECT_STREQ(certStorage.CStr(), "secureStorage");
+
+        return aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {
+            grpc::InsecureChannelCredentials(), aos::ErrorEnum::eNone};
+    }));
+
+    NodesService service;
+
+    ASSERT_EQ(service.Init("localhost:8010", "secureStorage", tlsCredentials, false), aos::ErrorEnum::eNone);
+
+    EXPECT_EQ(service.PauseNode("node7"), aos::ErrorEnum::eNone);
+    EXPECT_STREQ(mStub->GetLastNodeID().c_str(), "node7");
+}
+
+TEST_F(NodesServiceTest, InitFailsOnMTLSCredentialsError)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetMTLSClientCredentials(_))
+        .WillOnce(
+            Return(aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {nullptr, aos::ErrorEnum::eFailed}));
+
+    NodesService service;
+
+    EXPECT_TRUE(service.Init("localhost:8010", "secureStorage", tlsCredentials, false).Is(aos::ErrorEnum::eFailed));
+}
+
+TEST_F(NodesServiceTest, ReconnectFailsOnMTLSCredentialsError)
+{
+    EXPECT_CALL(mTLSCredentialsMock, GetMTLSClientCredentials(_))
+        .WillOnce(
+            Return(aos::RetWithError<std::shared_ptr<grpc::ChannelCredentials>> {nullptr, aos::ErrorEnum::eFailed}));
+
+    EXPECT_TRUE(mService->Reconnect().Is(aos::ErrorEnum::eFailed));
+}

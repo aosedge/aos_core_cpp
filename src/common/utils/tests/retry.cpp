@@ -65,6 +65,20 @@ TEST_F(RetryTest, ReturnsLastErrorWhenTriesExceeded)
     EXPECT_EQ(callbacks, 2);
 }
 
+TEST_F(RetryTest, DelayIsLimitedByMaxDelay)
+{
+    std::vector<Duration> delays;
+
+    auto err = Retry([]() -> Error { return ErrorEnum::eFailed; },
+        [&delays](int, Duration delay, Error) { delays.push_back(delay); }, 5, Time::cMilliseconds,
+        Time::cMilliseconds * 2);
+
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed));
+    EXPECT_EQ(delays,
+        (std::vector<Duration> {
+            Time::cMilliseconds, Time::cMilliseconds * 2, Time::cMilliseconds * 2, Time::cMilliseconds * 2}));
+}
+
 TEST_F(RetryTest, CancelInterruptsDelay)
 {
     CancelContext      ctx;

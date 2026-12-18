@@ -422,6 +422,65 @@ TEST_F(OCISpecTest, LoadAndSaveImageManifest)
     ASSERT_EQ(*lhsManifest, *rhsManifest);
 }
 
+TEST_F(OCISpecTest, LoadAndSaveImageIndexWithArtifactType)
+{
+    const auto cLoadPath = fs::JoinPath(cTestBaseDir, "image-index-artifact.json");
+    const auto cSavePath = fs::JoinPath(cTestBaseDir, "image-index-artifact-save.json");
+
+    fs::WriteStringToFile(cLoadPath,
+        R"({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",)"
+        R"( "artifactType": "application/vnd.aos.item.v1"})",
+        S_IRUSR | S_IWUSR);
+
+    auto lhsImageIndex = std::make_unique<aos::oci::ImageIndex>();
+    auto rhsImageIndex = std::make_unique<aos::oci::ImageIndex>();
+
+    ASSERT_TRUE(mOCISpec.LoadImageIndex(cLoadPath, *lhsImageIndex).IsNone());
+
+    EXPECT_STREQ(lhsImageIndex->mArtifactType.CStr(), "application/vnd.aos.item.v1");
+    EXPECT_TRUE(lhsImageIndex->mManifests.IsEmpty());
+
+    ASSERT_TRUE(mOCISpec.SaveImageIndex(cSavePath, *lhsImageIndex).IsNone());
+    ASSERT_TRUE(mOCISpec.LoadImageIndex(cSavePath, *rhsImageIndex).IsNone());
+
+    EXPECT_EQ(*lhsImageIndex, *rhsImageIndex);
+}
+
+TEST_F(OCISpecTest, LoadAndSaveImageManifestWithItemConfig)
+{
+    const auto cLoadPath = fs::JoinPath(cTestBaseDir, "image-manifest-item-config.json");
+    const auto cSavePath = fs::JoinPath(cTestBaseDir, "image-manifest-item-config-save.json");
+
+    fs::WriteStringToFile(cLoadPath, R"({
+        "schemaVersion": 2,
+        "config": {
+            "mediaType": "application/vnd.oci.image.config.v1+json",
+            "digest": "sha256:a9fd89f4f021b5cd92fc993506886c243f024d4e4d863bc4939114c05c0b5f60",
+            "size": 288
+        },
+        "aosItemConfig": {
+            "mediaType": "application/vnd.aos.item.config.v1+json",
+            "digest": "sha256:7bcbb9f29c1dd8e1d8a61eccdcf7eeeb3ec6072effdf6723707b5f4ead062e9c",
+            "size": 322
+        }
+    })",
+        S_IRUSR | S_IWUSR);
+
+    auto lhsManifest = std::make_unique<aos::oci::ImageManifest>();
+    auto rhsManifest = std::make_unique<aos::oci::ImageManifest>();
+
+    ASSERT_TRUE(mOCISpec.LoadImageManifest(cLoadPath, *lhsManifest).IsNone());
+
+    ASSERT_TRUE(lhsManifest->mItemConfig.HasValue());
+    EXPECT_EQ(lhsManifest->mItemConfig->mSize, 322U);
+    EXPECT_TRUE(lhsManifest->mLayers.IsEmpty());
+
+    ASSERT_TRUE(mOCISpec.SaveImageManifest(cSavePath, *lhsManifest).IsNone());
+    ASSERT_TRUE(mOCISpec.LoadImageManifest(cSavePath, *rhsManifest).IsNone());
+
+    EXPECT_EQ(*lhsManifest, *rhsManifest);
+}
+
 TEST_F(OCISpecTest, LoadAndSaveImageConfig)
 {
     auto lhsImageConfig = std::make_unique<aos::oci::ImageConfig>();
@@ -709,6 +768,325 @@ TEST_F(OCISpecTest, ServiceConfigFromFileRunParams)
 
         ASSERT_EQ(mOCISpec.LoadItemConfig(configPath, *parsedItemConfig), ErrorEnum::eNone);
         ASSERT_EQ(expectedItemConfig->mRunParameters, parsedItemConfig->mRunParameters);
+    }
+}
+
+TEST_F(OCISpecTest, ItemConfigAllFieldsRoundTrip)
+{
+    constexpr auto cJSON = R"({
+        "created": "2024-12-31T23:59:59Z",
+        "author": "gtest",
+        "skipResourceLimits": true,
+        "hostname": "my-host",
+        "balancingPolicy": "disabled",
+        "runtimes": [{"codename": "runc"}, {"codename": "crun"}],
+        "runParameters": {"startBurst": 3, "startInterval": "PT10S", "restartInterval": "PT20S"},
+        "sysctl": {"net.ipv4.ip_forward": "1", "kernel.msgmax": 8192},
+        "offlineTTL": "P1D",
+        "quotas": {
+            "cpuDMIPSLimit": 1, "ramLimit": 2, "pidsLimit": 3, "noFileLimit": 4, "tmpLimit": 5, "stateLimit": 6,
+            "storageLimit": 7, "uploadSpeed": 8, "downloadSpeed": 9, "uploadLimit": 10, "downloadLimit": 11
+        },
+        "requestedResources": {"cpu": 100, "ram": 200, "storage": 300, "state": 400},
+        "allowedConnections": {"service1/8080-tcp": {}, "service2/9090-tcp": {}},
+        "resources": [{"name": "res1", "mode": "rw"}, {"name": "res2"}],
+        "permissions": {"vis": {"Signal.Doors": "r"}},
+        "alertRules": {
+            "ram": {"minTimeout": "PT30S", "minThreshold": 10.5, "maxThreshold": 90.5},
+            "cpu": {"minThreshold": 20, "maxThreshold": 80},
+            "partitions": [{"name": "storage", "minTimeout": "PT1M", "minThreshold": 30, "maxThreshold": 70}],
+            "download": {"minTimeout": "PT5S", "minThreshold": 100, "maxThreshold": 200},
+            "upload": {"minThreshold": 300, "maxThreshold": 400}
+        }
+    })";
+
+    const auto cLoadPath = fs::JoinPath(cTestBaseDir, "item-config-all.json");
+    const auto cSavePath = fs::JoinPath(cTestBaseDir, "item-config-all-save.json");
+
+    fs::WriteStringToFile(cLoadPath, cJSON, S_IRUSR | S_IWUSR);
+
+    auto itemConfig = std::make_unique<aos::oci::ItemConfig>();
+
+    auto err = mOCISpec.LoadItemConfig(cLoadPath, *itemConfig);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_TRUE(itemConfig->mSkipResourceLimits);
+    ASSERT_TRUE(itemConfig->mHostname.HasValue());
+    EXPECT_EQ(*itemConfig->mHostname, "my-host");
+    ASSERT_EQ(itemConfig->mRuntimes.Size(), 2);
+    EXPECT_EQ(itemConfig->mRuntimes[1], "crun");
+
+    ASSERT_TRUE(itemConfig->mRunParameters.mStartBurst.HasValue());
+    EXPECT_EQ(*itemConfig->mRunParameters.mStartBurst, 3);
+    ASSERT_TRUE(itemConfig->mRunParameters.mStartInterval.HasValue());
+    ASSERT_TRUE(itemConfig->mRunParameters.mRestartInterval.HasValue());
+    EXPECT_EQ(itemConfig->mSysctl.Size(), 2);
+
+    EXPECT_EQ(*itemConfig->mQuotas.mCPUDMIPSLimit, 1);
+    EXPECT_EQ(*itemConfig->mQuotas.mRAMLimit, 2);
+    EXPECT_EQ(*itemConfig->mQuotas.mPIDsLimit, 3);
+    EXPECT_EQ(*itemConfig->mQuotas.mNoFileLimit, 4);
+    EXPECT_EQ(*itemConfig->mQuotas.mTmpLimit, 5);
+    EXPECT_EQ(*itemConfig->mQuotas.mStateLimit, 6);
+    EXPECT_EQ(*itemConfig->mQuotas.mStorageLimit, 7);
+    EXPECT_EQ(*itemConfig->mQuotas.mUploadSpeed, 8);
+    EXPECT_EQ(*itemConfig->mQuotas.mDownloadSpeed, 9);
+    EXPECT_EQ(*itemConfig->mQuotas.mUploadLimit, 10);
+    EXPECT_EQ(*itemConfig->mQuotas.mDownloadLimit, 11);
+
+    ASSERT_TRUE(itemConfig->mRequestedResources.HasValue());
+    EXPECT_EQ(*itemConfig->mRequestedResources->mCPU, 100);
+    EXPECT_EQ(*itemConfig->mRequestedResources->mRAM, 200);
+    EXPECT_EQ(*itemConfig->mRequestedResources->mStorage, 300);
+    EXPECT_EQ(*itemConfig->mRequestedResources->mState, 400);
+
+    EXPECT_EQ(itemConfig->mAllowedConnections.Size(), 2);
+    ASSERT_EQ(itemConfig->mResources.Size(), 2);
+    EXPECT_EQ(itemConfig->mResources[0].mMode, "rw");
+    EXPECT_TRUE(itemConfig->mResources[1].mMode.IsEmpty());
+
+    ASSERT_TRUE(itemConfig->mAlertRules.HasValue());
+    ASSERT_TRUE(itemConfig->mAlertRules->mRAM.HasValue());
+    EXPECT_EQ(itemConfig->mAlertRules->mRAM->mMinThreshold, 10.5);
+    EXPECT_EQ(itemConfig->mAlertRules->mRAM->mMaxThreshold, 90.5);
+    EXPECT_EQ(itemConfig->mAlertRules->mRAM->mMinTimeout, 30 * Time::cSeconds);
+    ASSERT_TRUE(itemConfig->mAlertRules->mCPU.HasValue());
+    ASSERT_EQ(itemConfig->mAlertRules->mPartitions.Size(), 1);
+    EXPECT_EQ(itemConfig->mAlertRules->mPartitions[0].mName, "storage");
+    EXPECT_EQ(itemConfig->mAlertRules->mPartitions[0].mMinTimeout, 1 * Time::cMinutes);
+    ASSERT_TRUE(itemConfig->mAlertRules->mDownload.HasValue());
+    EXPECT_EQ(itemConfig->mAlertRules->mDownload->mMinTimeout, 5 * Time::cSeconds);
+    ASSERT_TRUE(itemConfig->mAlertRules->mUpload.HasValue());
+    EXPECT_EQ(itemConfig->mAlertRules->mUpload->mMaxThreshold, 400);
+
+    err = mOCISpec.SaveItemConfig(cSavePath, *itemConfig);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    auto reloaded = std::make_unique<aos::oci::ItemConfig>();
+
+    err = mOCISpec.LoadItemConfig(cSavePath, *reloaded);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(*itemConfig, *reloaded);
+}
+
+TEST_F(OCISpecTest, LoadItemConfigMalformedFails)
+{
+    const std::string cLong(100000, 'x');
+
+    const std::vector<std::string> cases = {
+        R"("created": "bad")",
+        R"("balancingPolicy": "bad")",
+        R"("runtimes": [{"codename": ")" + cLong + R"("}])",
+        R"("runParameters": {"startInterval": "bad"})",
+        R"("runParameters": {"restartInterval": "bad"})",
+        R"("offlineTTL": "bad")",
+        R"("resources": [{"name": ")" + cLong + R"(", "mode": "r"}])",
+        R"("resources": [{"name": "n", "mode": ")" + cLong + R"("}])",
+        R"("alertRules": {"ram": {"minTimeout": "bad", "minThreshold": 1, "maxThreshold": 2}})",
+        R"("alertRules": {"download": {"minTimeout": "bad", "minThreshold": 1, "maxThreshold": 2}})",
+        R"("permissions": 5)",
+    };
+
+    for (const auto& field : cases) {
+        const auto cPath = fs::JoinPath(cTestBaseDir, "item-config-malformed.json");
+
+        fs::WriteStringToFile(
+            cPath, (R"({"author": "gtest", "skipResourceLimits": false, )" + field + "}").c_str(), S_IRUSR | S_IWUSR);
+
+        auto itemConfig = std::make_unique<aos::oci::ItemConfig>();
+
+        EXPECT_FALSE(mOCISpec.LoadItemConfig(cPath, *itemConfig).IsNone()) << field.substr(0, 200);
+    }
+}
+
+TEST_F(OCISpecTest, LoadItemConfigOverflowFails)
+{
+    auto build = [](const std::string& key, const std::string& element, size_t count) {
+        std::string result = R"({"author": "gtest", "skipResourceLimits": false, ")" + key + R"(": )";
+
+        const bool isObject = element.front() == '"' && key == "allowedConnections";
+
+        result += isObject ? "{" : "[";
+
+        for (size_t i = 0; i < count; ++i) {
+            result += (i ? "," : "") + (isObject ? "\"c" + std::to_string(i) + "\": {}" : element);
+        }
+
+        result += isObject ? "}" : "]";
+
+        return result + "}";
+    };
+
+    const std::vector<std::string> cases = {
+        build("runtimes", R"({"codename": "r"})", 1000),
+        build("resources", R"({"name": "n", "mode": "r"})", 1000),
+        build("allowedConnections", R"("x")", 1000),
+        build("alertRules\": {\"partitions", R"({"name": "n", "minThreshold": 1, "maxThreshold": 2})", 1000) + "}",
+    };
+
+    for (const auto& body : cases) {
+        const auto cPath = fs::JoinPath(cTestBaseDir, "item-config-overflow.json");
+
+        fs::WriteStringToFile(cPath, body.c_str(), S_IRUSR | S_IWUSR);
+
+        auto itemConfig = std::make_unique<aos::oci::ItemConfig>();
+
+        auto err = mOCISpec.LoadItemConfig(cPath, *itemConfig);
+
+        EXPECT_FALSE(err.IsNone()) << body.substr(0, 100);
+    }
+}
+
+TEST_F(OCISpecTest, RuntimeConfigFullJSONRoundTrip)
+{
+    constexpr auto cJSON = R"({
+        "ociVersion": "1.0.2",
+        "hostname": "host",
+        "process": {
+            "terminal": true,
+            "noNewPrivileges": true,
+            "user": {"uid": 1, "gid": 2, "umask": 18, "additionalGids": [3, 4], "username": "user"},
+            "args": ["/bin/app", "--flag"],
+            "env": ["A=B", "C=D"],
+            "cwd": "/",
+            "capabilities": {
+                "bounding": ["CAP_A"], "effective": ["CAP_B"], "inheritable": ["CAP_C"],
+                "permitted": ["CAP_D"], "ambient": ["CAP_E"]
+            },
+            "rlimits": [{"type": "RLIMIT_NOFILE", "hard": 2048, "soft": 1024}]
+        },
+        "root": {"path": "rootfs", "readonly": true},
+        "mounts": [{"destination": "/proc", "type": "proc", "source": "proc", "options": ["nosuid", "noexec"]}],
+        "linux": {
+            "sysctl": {"net.ipv4.ip_forward": "1"},
+            "resources": {
+                "devices": [{"allow": true, "type": "c", "access": "rwm", "major": 1, "minor": 3}],
+                "memory": {
+                    "limit": 1, "reservation": 2, "swap": 3, "kernel": 4, "kernelTCP": 5, "swappiness": 6,
+                    "disableOOMKiller": true, "useHierarchy": false, "checkBeforeUpdate": true
+                },
+                "cpu": {
+                    "shares": 1, "quota": 2, "burst": 3, "period": 4, "realtimeRuntime": 5, "realtimePeriod": 6,
+                    "cpus": "0-1", "mems": "0", "idle": 1
+                },
+                "pids": {"limit": 100}
+            },
+            "cgroupsPath": "/cg",
+            "namespaces": [{"type": "pid"}, {"type": "network", "path": "/proc/1/ns/net"}],
+            "devices": [{"path": "/dev/x", "type": "c", "major": 1, "minor": 2, "fileMode": 438, "uid": 3, "gid": 4}],
+            "maskedPaths": ["/proc/kcore"],
+            "readonlyPaths": ["/proc/sys"]
+        },
+        "vm": {
+            "hypervisor": {"path": "/usr/bin/xl", "parameters": ["-v"]},
+            "kernel": {"path": "/boot/vmlinuz", "parameters": ["quiet"]},
+            "hwConfig": {
+                "deviceTree": "/boot/dt", "vCPUs": 2, "memKB": 4096, "dtDevs": ["dev1"], "irqs": [1, 2],
+                "iomems": [{"firstGFN": 1, "firstMFN": 2, "nrMFNs": 3}]
+            }
+        }
+    })";
+
+    const auto cLoadPath = fs::JoinPath(cTestBaseDir, "runtime-config-full.json");
+    const auto cSavePath = fs::JoinPath(cTestBaseDir, "runtime-config-full-save.json");
+
+    fs::WriteStringToFile(cLoadPath, cJSON, S_IRUSR | S_IWUSR);
+
+    auto config = std::make_unique<aos::oci::RuntimeConfig>();
+
+    auto err = mOCISpec.LoadRuntimeConfig(cLoadPath, *config);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(config->mHostname, "host");
+    ASSERT_TRUE(config->mProcess.HasValue());
+    EXPECT_TRUE(config->mProcess->mTerminal);
+    EXPECT_EQ(config->mProcess->mUser.mAdditionalGIDs.Size(), 2);
+    EXPECT_EQ(config->mProcess->mUser.mUsername, "user");
+    ASSERT_TRUE(config->mProcess->mCapabilities.HasValue());
+    EXPECT_EQ(config->mProcess->mCapabilities->mAmbient.Size(), 1);
+    EXPECT_EQ(config->mProcess->mRlimits.Size(), 1);
+
+    ASSERT_TRUE(config->mLinux.HasValue());
+    EXPECT_EQ(config->mLinux->mNamespaces.Size(), 2);
+    EXPECT_EQ(config->mLinux->mDevices.Size(), 1);
+    EXPECT_EQ(config->mLinux->mMaskedPaths.Size(), 1);
+    EXPECT_EQ(config->mLinux->mReadonlyPaths.Size(), 1);
+    EXPECT_EQ(config->mLinux->mSysctl.Size(), 1);
+    ASSERT_TRUE(config->mLinux->mResources.HasValue());
+    ASSERT_TRUE(config->mLinux->mResources->mMemory.HasValue());
+    EXPECT_EQ(*config->mLinux->mResources->mMemory->mSwappiness, 6);
+    ASSERT_TRUE(config->mLinux->mResources->mCPU.HasValue());
+    EXPECT_EQ(*config->mLinux->mResources->mCPU->mCpus, "0-1");
+    ASSERT_TRUE(config->mLinux->mResources->mPids.HasValue());
+    EXPECT_EQ(config->mLinux->mResources->mPids->mLimit, 100);
+
+    ASSERT_TRUE(config->mVM.HasValue());
+    EXPECT_EQ(config->mVM->mHypervisor.mPath, "/usr/bin/xl");
+    EXPECT_EQ(config->mVM->mKernel.mParameters.Size(), 1);
+    EXPECT_EQ(config->mVM->mHWConfig.mVCPUs, 2);
+    EXPECT_EQ(config->mVM->mHWConfig.mIRQs.Size(), 2);
+    EXPECT_EQ(config->mVM->mHWConfig.mIOMEMs.Size(), 1);
+
+    err = mOCISpec.SaveRuntimeConfig(cSavePath, *config);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    auto reloaded = std::make_unique<aos::oci::RuntimeConfig>();
+
+    err = mOCISpec.LoadRuntimeConfig(cSavePath, *reloaded);
+    ASSERT_TRUE(err.IsNone()) << tests::utils::ErrorToStr(err);
+
+    EXPECT_EQ(*config, *reloaded);
+}
+
+TEST_F(OCISpecTest, LoadRuntimeConfigMalformedFails)
+{
+    auto many = [](const std::string& element) {
+        std::string result = "[";
+
+        for (int i = 0; i < 3000; ++i) {
+            result += (i ? "," : "") + element;
+        }
+
+        return result + "]";
+    };
+
+    const std::string cProcess = R"("process": {"terminal": false, "noNewPrivileges": false, "cwd": "/", )";
+
+    const std::vector<std::string> cases = {
+        cProcess + R"("user": {"uid": 1, "gid": 1, "additionalGids": )" + many("1") + "}}",
+        cProcess + R"("args": )" + many(R"("a")") + "}",
+        cProcess + R"("env": )" + many(R"("a")") + "}",
+        cProcess + R"("capabilities": {"bounding": )" + many(R"("a")") + "}}",
+        cProcess + R"("capabilities": {"effective": )" + many(R"("a")") + "}}",
+        cProcess + R"("capabilities": {"inheritable": )" + many(R"("a")") + "}}",
+        cProcess + R"("capabilities": {"permitted": )" + many(R"("a")") + "}}",
+        cProcess + R"("capabilities": {"ambient": )" + many(R"("a")") + "}}",
+        cProcess + R"("rlimits": )" + many(R"({"type": "t", "hard": 1, "soft": 1})") + "}",
+        R"("mounts": )" + many(R"({"destination": "d", "type": "t", "source": "s"})"),
+        R"("mounts": [{"destination": "d", "type": "t", "source": "s", "options": )" + many(R"("o")") + "}]",
+        R"("linux": {"namespaces": [{"type": "bad"}]})",
+        R"("linux": {"namespaces": )" + many(R"({"type": "pid"})") + "}",
+        R"("linux": {"devices": )" + many(R"({"path": "p", "type": "c", "major": 1, "minor": 1})") + "}",
+        R"("linux": {"maskedPaths": )" + many(R"("p")") + "}",
+        R"("linux": {"readonlyPaths": )" + many(R"("p")") + "}",
+        R"("linux": {"resources": {"devices": )" + many(R"({"allow": true, "type": "c", "access": "r"})") + "}}}",
+        R"("vm": {"hypervisor": {"path": "p", "parameters": )" + many(R"("a")") + "}}",
+        R"("vm": {"kernel": {"path": "p", "parameters": )" + many(R"("a")") + "}}",
+        R"("vm": {"hwConfig": {"dtDevs": )" + many(R"("a")") + "}}",
+        R"("vm": {"hwConfig": {"irqs": )" + many("1") + "}}",
+        R"("vm": {"hwConfig": {"iomems": )" + many(R"({"firstGFN": 1, "firstMFN": 2, "nrMFNs": 3})") + "}}",
+    };
+
+    for (const auto& field : cases) {
+        const auto cPath = fs::JoinPath(cTestBaseDir, "runtime-config-malformed.json");
+
+        fs::WriteStringToFile(
+            cPath, (R"({"ociVersion": "1.0.2", "hostname": "h", )" + field + "}").c_str(), S_IRUSR | S_IWUSR);
+
+        auto config = std::make_unique<aos::oci::RuntimeConfig>();
+
+        EXPECT_FALSE(mOCISpec.LoadRuntimeConfig(cPath, *config).IsNone()) << field.substr(0, 200);
     }
 }
 

@@ -4,10 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <map>
+#include <string>
+
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <core/common/tests/utils/log.hpp>
 #include <sm/networkmanager/firewall.hpp>
+
+#include <sm/tests/mocks/firewallbackendmock.hpp>
 
 #include "stubs/firewallbackend.hpp"
 
@@ -36,6 +42,60 @@ void Expose(InstanceFirewallParams& params, const char* port = "7410", const cha
 void Allow(InstanceFirewallParams& params, const char* ip, const char* port = "7410", const char* proto = "udp")
 {
     ASSERT_TRUE(params.mOutput.PushBack({ip, port, proto, params.mIP}).IsNone());
+}
+
+using Backend = aos::sm::networkmanager::tests::FirewallBackend;
+
+// Instance parameters producing every kind of rule: same network, exposed ports and allowed connections.
+InstanceFirewallParams MakeRichParams(const char* ip)
+{
+    auto params = MakeParams(ip, "172.18.0.0/16", false);
+
+    Expose(params);
+    Allow(params, "172.17.0.3");
+
+    return params;
+}
+
+std::map<std::string, size_t> Snapshot(const Backend& backend)
+{
+    std::map<std::string, size_t> result;
+
+    for (const auto& [chain, rules] : backend.mState.mChains) {
+        result[chain] = rules.size();
+    }
+
+    return result;
+}
+
+// Makes each rule addition of the operation fail in turn until the operation succeeds. Checks that every failed
+// operation leaves the committed rules untouched and returns the number of failed attempts.
+template <typename Op>
+size_t FailEachRuleAddition(Backend& backend, Op operation)
+{
+    size_t failures = 0;
+
+    for (size_t i = 0; i < 500; ++i) {
+        const auto before = Snapshot(backend);
+
+        backend.mFailAddAt = backend.mAddCalls + i;
+
+        const auto err = operation();
+
+        backend.mFailAddAt = static_cast<size_t>(-1);
+
+        if (err.IsNone()) {
+            return failures;
+        }
+
+        EXPECT_EQ(Snapshot(backend), before) << "attempt " << i;
+
+        ++failures;
+    }
+
+    ADD_FAILURE() << "operation never succeeded";
+
+    return failures;
 }
 
 } // namespace
@@ -557,4 +617,340 @@ TEST_F(FirewallTest, BatchRevertListsEachDispatchChainOnceAndKeepsOtherInstances
     ASSERT_TRUE(mFirewall.RemoveInstance("existing").IsNone());
 
     EXPECT_EQ(mBackend.mLists, lists + 3);
+}
+
+/***********************************************************************************************************************
+ * Failure injection
+ **********************************************************************************************************************/
+
+TEST_F(FirewallTest, AddInstanceFailsOnEveryRuleAdditionWithoutChangingLiveRules)
+{
+    const auto params = MakeRichParams("172.18.0.3");
+
+    const auto failures = FailEachRuleAddition(mBackend, [&] { return mFirewall.AddInstance("x", params); });
+
+    EXPECT_GT(failures, 15U);
+    EXPECT_EQ(mBackend.mState.mChains.count("instance_x"), 1U);
+}
+
+TEST_F(FirewallTest, UpdateInstanceFailsOnEveryRuleAdditionWithoutChangingLiveRules)
+{
+    const auto params = MakeRichParams("172.18.0.3");
+
+    ASSERT_TRUE(mFirewall.AddInstance("x", params).IsNone());
+
+    const auto failures = FailEachRuleAddition(mBackend, [&] { return mFirewall.UpdateInstance("x", params); });
+
+    EXPECT_GT(failures, 15U);
+    EXPECT_EQ(mBackend.mState.mChains.count("instance_x"), 1U);
+}
+
+TEST_F(FirewallTest, BatchedAddInstanceFailsOnEveryRuleAddition)
+{
+    const auto params = MakeRichParams("172.18.0.3");
+
+    ASSERT_TRUE(mFirewall.BeginBatch().IsNone());
+
+    const auto failures = FailEachRuleAddition(mBackend, [&] { return mFirewall.AddInstance("x", params); });
+
+    EXPECT_GT(failures, 15U);
+
+    ASSERT_TRUE(mFirewall.FlushBatch().IsNone());
+}
+
+TEST_F(FirewallTest, StartFailsOnEverySkeletonRuleAdditionWithoutCreatingTable)
+{
+    Backend  backend;
+    Firewall firewall;
+
+    ASSERT_TRUE(firewall.Init(backend).IsNone());
+
+    const auto failures = FailEachRuleAddition(backend, [&] { return firewall.Start(); });
+
+    EXPECT_EQ(failures, 5U);
+    EXPECT_EQ(backend.mState.mChains.count("forward"), 1U);
+}
+
+TEST_F(FirewallTest, StartFailsIfSkeletonCommitFails)
+{
+    Backend  backend;
+    Firewall firewall;
+
+    ASSERT_TRUE(firewall.Init(backend).IsNone());
+
+    backend.mFailCommit = true;
+
+    EXPECT_FALSE(firewall.Start().IsNone());
+    EXPECT_TRUE(backend.mState.mChains.empty());
+}
+
+TEST_F(FirewallTest, AddInstanceFailsIfCommitFails)
+{
+    mBackend.mFailCommit = true;
+
+    EXPECT_FALSE(mFirewall.AddInstance("a", mA).IsNone());
+
+    mBackend.mFailCommit = false;
+
+    EXPECT_EQ(mBackend.mState.mChains.count("instance_a"), 0U);
+    EXPECT_TRUE(mFirewall.AddInstance("a", mA).IsNone());
+}
+
+TEST_F(FirewallTest, RemoveInstanceFailsIfCommitFails)
+{
+    AddPair();
+
+    mBackend.mFailCommit = true;
+
+    EXPECT_FALSE(mFirewall.RemoveInstance("a").IsNone());
+
+    mBackend.mFailCommit = false;
+
+    EXPECT_EQ(mBackend.mState.mChains.count("instance_a"), 1U);
+    EXPECT_TRUE(mFirewall.RemoveInstance("a").IsNone());
+}
+
+TEST_F(FirewallTest, RemoveInstanceFailsIfDispatchChainListFails)
+{
+    AddPair();
+
+    // Restart drops cached dispatch handles, so removal has to look the rules up.
+    ASSERT_TRUE(mFirewall.Start().IsNone());
+
+    for (const auto* chain : {"ingress", "egress", "accepted"}) {
+        mBackend.mFailList = chain;
+
+        EXPECT_FALSE(mFirewall.RemoveInstance("a").IsNone()) << chain;
+        EXPECT_FALSE(mFirewall.UpdateInstance("a", mA).IsNone()) << chain;
+    }
+
+    mBackend.mFailList.clear();
+
+    EXPECT_EQ(mBackend.mState.mChains.count("instance_a"), 1U);
+    EXPECT_TRUE(mFirewall.RemoveInstance("a").IsNone());
+    EXPECT_EQ(mBackend.mState.mChains.count("instance_a"), 0U);
+}
+
+TEST_F(FirewallTest, RemoveUnknownInstanceIsNoOpAndUpdateReportsNotFound)
+{
+    const auto before = Snapshot(mBackend);
+
+    EXPECT_TRUE(mFirewall.RemoveInstance("unknown").IsNone());
+    EXPECT_TRUE(mFirewall.UpdateInstance("unknown", mA).Is(ErrorEnum::eNotFound));
+    EXPECT_EQ(Snapshot(mBackend), before);
+}
+
+TEST_F(FirewallTest, RevertFailsIfListFailsOrCommitFails)
+{
+    ASSERT_TRUE(mFirewall.BeginBatch().IsNone());
+    ASSERT_TRUE(mFirewall.AddInstance("a", mA).IsNone());
+    ASSERT_TRUE(mFirewall.FlushBatch().IsNone());
+
+    for (const auto* chain : {"ingress", "egress", "accepted"}) {
+        // Revert consumes the batch state, so create a new batch for each attempt.
+        ASSERT_TRUE(mFirewall.RemoveInstance("a").IsNone());
+        ASSERT_TRUE(mFirewall.BeginBatch().IsNone());
+        ASSERT_TRUE(mFirewall.AddInstance("a", mA).IsNone());
+        ASSERT_TRUE(mFirewall.FlushBatch().IsNone());
+
+        mBackend.mFailList = chain;
+
+        EXPECT_FALSE(mFirewall.Revert().IsNone()) << chain;
+
+        mBackend.mFailList.clear();
+    }
+
+    ASSERT_TRUE(mFirewall.RemoveInstance("a").IsNone());
+    ASSERT_TRUE(mFirewall.BeginBatch().IsNone());
+    ASSERT_TRUE(mFirewall.AddInstance("a", mA).IsNone());
+    ASSERT_TRUE(mFirewall.FlushBatch().IsNone());
+
+    mBackend.mFailCommit = true;
+
+    EXPECT_FALSE(mFirewall.Revert().IsNone());
+
+    mBackend.mFailCommit = false;
+
+    EXPECT_EQ(mBackend.mState.mChains.count("instance_a"), 1U);
+}
+
+TEST_F(FirewallTest, MasqueradeFailuresArePropagated)
+{
+    mBackend.mFailAdd = true;
+
+    EXPECT_FALSE(mFirewall.AddMasquerade("172.18.0.0/16", "eth0").IsNone());
+
+    mBackend.mFailAdd    = false;
+    mBackend.mFailCommit = true;
+
+    EXPECT_FALSE(mFirewall.AddMasquerade("172.18.0.0/16", "eth0").IsNone());
+
+    mBackend.mFailCommit = false;
+
+    // Failed additions are not remembered, so the successful one is committed.
+    const auto commits = mBackend.mCommits;
+
+    ASSERT_TRUE(mFirewall.AddMasquerade("172.18.0.0/16", "eth0").IsNone());
+    EXPECT_EQ(mBackend.mCommits, commits + 1);
+
+    mBackend.mFailList = "postrouting";
+
+    EXPECT_FALSE(mFirewall.RemoveMasquerade("172.18.0.0/16", "eth0").IsNone());
+
+    mBackend.mFailList.clear();
+    mBackend.mFailCommit = true;
+
+    EXPECT_FALSE(mFirewall.RemoveMasquerade("172.18.0.0/16", "eth0").IsNone());
+
+    mBackend.mFailCommit = false;
+
+    EXPECT_EQ(mBackend.mState.mChains.at("postrouting").size(), 1U);
+    EXPECT_TRUE(mFirewall.RemoveMasquerade("172.18.0.0/16", "eth0").IsNone());
+    EXPECT_TRUE(mBackend.mState.mChains.at("postrouting").empty());
+}
+
+TEST_F(FirewallTest, StopFailsIfReconcileFails)
+{
+    AddPair();
+    ASSERT_TRUE(mFirewall.AddMasquerade("172.18.0.0/16", "eth0").IsNone());
+
+    mBackend.mFailList = "postrouting";
+
+    EXPECT_FALSE(mFirewall.Stop().IsNone());
+
+    mBackend.mFailList.clear();
+    mBackend.mFailCommit = true;
+
+    EXPECT_FALSE(mFirewall.Stop().IsNone());
+
+    mBackend.mFailCommit = false;
+
+    // Restart drops cached dispatch handles so reconcile has to look the rules up.
+    ASSERT_TRUE(mFirewall.Start().IsNone());
+
+    mBackend.mFailList = "egress";
+
+    EXPECT_FALSE(mFirewall.Stop().IsNone());
+
+    mBackend.mFailList.clear();
+
+    EXPECT_TRUE(mFirewall.Stop().IsNone());
+    EXPECT_EQ(mBackend.mState.mChains.count("instance_a"), 0U);
+}
+
+TEST_F(FirewallTest, StopWithNothingToRemoveDoesNotCommit)
+{
+    const auto commits = mBackend.mCommits;
+
+    EXPECT_TRUE(mFirewall.Stop().IsNone());
+    EXPECT_EQ(mBackend.mCommits, commits);
+}
+
+TEST_F(FirewallTest, RemoveOrphansIgnoresMissingTable)
+{
+    Backend  backend;
+    Firewall firewall;
+
+    ASSERT_TRUE(firewall.Init(backend).IsNone());
+
+    StaticArray<StaticString<cIDLen>, 1> known;
+    StaticArray<MasqueradeParams, 1>     nat;
+
+    EXPECT_TRUE(firewall.RemoveOrphans(known, nat).IsNone());
+    EXPECT_EQ(backend.mCommits, 0U);
+}
+
+TEST_F(FirewallTest, RemoveOrphansWithNothingOrphanedDoesNotCommit)
+{
+    AddPair();
+    ASSERT_TRUE(mFirewall.AddMasquerade("172.18.0.0/16", "eth0").IsNone());
+
+    // Non-masquerade rules in the postrouting chain are ignored.
+    FWListedRule other;
+
+    other.mRule.mAction = FWActionEnum::eAccept;
+    other.mHandle       = 1000;
+
+    mBackend.mState.mChains.at("postrouting").push_back(other);
+
+    StaticArray<StaticString<cIDLen>, 2> known;
+
+    known.PushBack("a");
+    known.PushBack("b");
+
+    StaticArray<MasqueradeParams, 1> nat;
+
+    nat.PushBack({"172.18.0.0/16", "eth0"});
+
+    const auto commits = mBackend.mCommits;
+
+    EXPECT_TRUE(mFirewall.RemoveOrphans(known, nat).IsNone());
+    EXPECT_EQ(mBackend.mCommits, commits);
+}
+
+TEST_F(FirewallTest, RemoveOrphansFailsIfListOrCommitFails)
+{
+    AddPair();
+
+    StaticArray<StaticString<cIDLen>, 1> known;
+    StaticArray<MasqueradeParams, 1>     nat;
+
+    known.PushBack("a");
+
+    mBackend.mFailList = "postrouting";
+
+    EXPECT_FALSE(mFirewall.RemoveOrphans(known, nat).IsNone());
+
+    // The second listing of the ingress chain happens while looking up the orphan's rules.
+    mBackend.mFailList     = "ingress";
+    mBackend.mFailListSkip = 1;
+
+    EXPECT_FALSE(mFirewall.RemoveOrphans(known, nat).IsNone());
+
+    mBackend.mFailList.clear();
+    mBackend.mFailListSkip = 0;
+    mBackend.mFailCommit   = true;
+
+    EXPECT_FALSE(mFirewall.RemoveOrphans(known, nat).IsNone());
+
+    mBackend.mFailCommit = false;
+
+    EXPECT_EQ(mBackend.mState.mChains.count("instance_b"), 1U);
+    EXPECT_TRUE(mFirewall.RemoveOrphans(known, nat).IsNone());
+    EXPECT_EQ(mBackend.mState.mChains.count("instance_b"), 0U);
+}
+
+// The commit echo can contain rules of other owners: such rules are not attributed to an instance.
+TEST(FirewallBatchTest, FlushBatchIgnoresUnrelatedCommittedRules)
+{
+    using namespace testing;
+
+    NiceMock<MockFWBackend> backend;
+    Firewall                firewall;
+
+    ASSERT_TRUE(firewall.Init(backend).IsNone());
+
+    auto txn = std::make_unique<NiceMock<MockFWTxn>>();
+
+    EXPECT_CALL(*txn, Commit(An<std::vector<FWListedRule>&>())).WillOnce([](std::vector<FWListedRule>& added) {
+        FWListedRule jump;
+        jump.mRule.mAction     = FWActionEnum::eJump;
+        jump.mRule.mDstAddr    = "172.18.0.3";
+        jump.mRule.mJumpTarget = "instance_a";
+        jump.mHandle           = 1;
+
+        FWListedRule unrelated;
+        unrelated.mRule.mAction  = FWActionEnum::eAccept;
+        unrelated.mRule.mSrcAddr = "10.99.0.1";
+        unrelated.mHandle        = 2;
+
+        added = {jump, unrelated};
+
+        return Error(ErrorEnum::eNone);
+    });
+
+    EXPECT_CALL(backend, NewTxn()).WillOnce(Return(ByMove(std::move(txn))));
+
+    ASSERT_TRUE(firewall.BeginBatch().IsNone());
+    EXPECT_TRUE(firewall.FlushBatch().IsNone());
 }

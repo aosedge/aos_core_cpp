@@ -106,6 +106,35 @@ TEST_F(BridgeNetworkTest, AttachRollbackOnConfigureInstanceInterfaceFailure)
     EXPECT_FALSE(mBridge.Attach(mInstanceID, params, result).IsNone());
 }
 
+TEST_F(BridgeNetworkTest, AttachRollbackOnSetHairpinFailure)
+{
+    const auto params = MakeParams();
+
+    EXPECT_CALL(mNetIf, CreateVethToNamespace(_, _, _, _)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mNetIf, ConfigureInstanceInterface(_, _, _, _)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mNetIf, SetHairpin(_, true)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+    EXPECT_CALL(mNetIf, DeleteLink(_)).WillOnce(Return(ErrorEnum::eNone));
+
+    BridgeAttachResult result;
+
+    EXPECT_TRUE(mBridge.Attach(mInstanceID, params, result).Is(ErrorEnum::eFailed));
+    EXPECT_TRUE(result.mHostIfName.IsEmpty());
+}
+
+// Failure of the rollback does not hide the original error.
+TEST_F(BridgeNetworkTest, AttachReturnsOriginalErrorIfRollbackFails)
+{
+    const auto params = MakeParams();
+
+    EXPECT_CALL(mNetIf, CreateVethToNamespace(_, _, _, _)).WillOnce(Return(ErrorEnum::eNone));
+    EXPECT_CALL(mNetIf, ConfigureInstanceInterface(_, _, _, _)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+    EXPECT_CALL(mNetIf, DeleteLink(_)).WillOnce(Return(Error(ErrorEnum::eRuntime)));
+
+    BridgeAttachResult result;
+
+    EXPECT_TRUE(mBridge.Attach(mInstanceID, params, result).Is(ErrorEnum::eFailed));
+}
+
 // No cleanup is attempted when the veth pair itself fails to be created.
 TEST_F(BridgeNetworkTest, AttachNoCleanupOnCreateVethFailure)
 {

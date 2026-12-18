@@ -364,3 +364,175 @@ TEST(PublicNodesServiceFallbackTest, NoCACertFallback)
     EXPECT_EQ(err, aos::ErrorEnum::eNone);
     EXPECT_EQ(nodeIds.Size(), 1);
 }
+
+/***********************************************************************************************************************
+ * Additional tests
+ **********************************************************************************************************************/
+
+TEST_F(PublicNodesServiceTest, GetAllNodeIDsFailsIfResultArrayIsTooSmall)
+{
+    mStub->SetNodeIds({"node1", "node2"});
+
+    aos::StaticArray<aos::StaticString<aos::cIDLen>, 1> nodeIds;
+
+    EXPECT_TRUE(mService->GetAllNodeIDs(nodeIds).Is(aos::ErrorEnum::eNoMemory));
+}
+
+TEST_F(PublicNodesServiceTest, GetNodeInfoForUnknownNodeFails)
+{
+    aos::NodeInfo nodeInfo;
+
+    auto err = mService->GetNodeInfo("unknown", nodeInfo);
+
+    EXPECT_TRUE(err.Is(aos::ErrorEnum::eRuntime));
+    EXPECT_STREQ(err.Message(), "Node not found");
+}
+
+TEST_F(PublicNodesServiceTest, MethodsFailIfServerUnavailable)
+{
+    mStub.reset();
+
+    aos::StaticArray<aos::StaticString<aos::cIDLen>, 1> nodeIds;
+    aos::NodeInfo                                       nodeInfo;
+
+    EXPECT_TRUE(mService->GetAllNodeIDs(nodeIds).Is(aos::ErrorEnum::eRuntime));
+    EXPECT_TRUE(mService->GetNodeInfo("node1", nodeInfo).Is(aos::ErrorEnum::eRuntime));
+}
+
+TEST_F(PublicNodesServiceTest, UnsubscribeWithoutSubscription)
+{
+    NodesListenerMock listener;
+
+    EXPECT_EQ(mService->UnsubscribeListener(listener), aos::ErrorEnum::eNone);
+}
+
+TEST_F(PublicNodesServiceTest, DestructorClosesActiveSubscription)
+{
+    NodesListenerMock listener;
+
+    ASSERT_EQ(mService->SubscribeListener(listener), aos::ErrorEnum::eNone);
+    ASSERT_TRUE(mStub->WaitForConnection());
+
+    EXPECT_CALL(listener, OnNodeInfoChanged(_)).Times(0);
+
+    mService.reset();
+}
+
+TEST_F(PublicNodesServiceTest, InitFailsOnTLSCredentialsErrorInSecureMode)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetTLSClientCredentials()).WillOnce(Invoke(&MakeCredentialsError));
+
+    PublicNodesService service;
+
+    EXPECT_TRUE(service.Init("localhost:8007", tlsCredentials, false).Is(aos::ErrorEnum::eFailed));
+}
+
+TEST_F(PublicNodesServiceTest, InitWithTLSCredentialsInSecureMode)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetTLSClientCredentials()).WillOnce(Invoke(&MakeInsecureCredentials));
+
+    PublicNodesService service;
+
+    ASSERT_EQ(service.Init("localhost:8007", tlsCredentials, false), aos::ErrorEnum::eNone);
+
+    mStub->SetNodeIds({"secureNode"});
+
+    aos::StaticArray<aos::StaticString<aos::cIDLen>, 2> nodeIds;
+
+    EXPECT_EQ(service.GetAllNodeIDs(nodeIds), aos::ErrorEnum::eNone);
+    ASSERT_EQ(nodeIds.Size(), 1);
+    EXPECT_STREQ(nodeIds[0].CStr(), "secureNode");
+}
+
+TEST_F(PublicNodesServiceTest, InitWithMTLSCredentialsForProtectedServer)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetMTLSClientCredentials(_)).WillOnce(Invoke([](const aos::String& certStorage) {
+        EXPECT_STREQ(certStorage.CStr(), "nodeStorage");
+
+        return MakeInsecureCredentials();
+    }));
+
+    PublicNodesService service;
+
+    EXPECT_EQ(service.Init("localhost:8007", tlsCredentials, false, false, "nodeStorage"), aos::ErrorEnum::eNone);
+}
+
+TEST_F(PublicNodesServiceTest, InitFailsOnMTLSCredentialsErrorForProtectedServer)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetMTLSClientCredentials(_)).WillOnce(Invoke([](const aos::String&) {
+        return MakeCredentialsError();
+    }));
+
+    PublicNodesService service;
+
+    EXPECT_TRUE(
+        service.Init("localhost:8007", tlsCredentials, false, false, "nodeStorage").Is(aos::ErrorEnum::eFailed));
+}
+
+TEST_F(PublicNodesServiceTest, InsecureInitFallsBackToInsecureOnlyIfMTLSUnavailable)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetMTLSClientCredentials(_)).WillOnce(Invoke([](const aos::String&) {
+        return MakeCredentialsError();
+    }));
+
+    PublicNodesService service;
+
+    ASSERT_EQ(service.Init("localhost:8007", tlsCredentials, true, false, "nodeStorage"), aos::ErrorEnum::eNone);
+
+    mStub->SetNodeIds({"node1"});
+
+    aos::StaticArray<aos::StaticString<aos::cIDLen>, 2> nodeIds;
+
+    EXPECT_EQ(service.GetAllNodeIDs(nodeIds), aos::ErrorEnum::eNone);
+    EXPECT_EQ(nodeIds.Size(), 1);
+}
+
+TEST_F(PublicNodesServiceTest, ReconnectFailsOnTLSCredentialsError)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetTLSClientCredentials())
+        .WillOnce(Invoke(&MakeInsecureCredentials))
+        .WillOnce(Invoke(&MakeCredentialsError));
+
+    PublicNodesService service;
+
+    ASSERT_EQ(service.Init("localhost:8007", tlsCredentials, false), aos::ErrorEnum::eNone);
+
+    EXPECT_TRUE(service.Reconnect().Is(aos::ErrorEnum::eFailed));
+}
+
+TEST_F(PublicNodesServiceTest, DefaultReceiveMessageClosesRegistrationStream)
+{
+    ASSERT_EQ(mService->Start(), aos::ErrorEnum::eNone);
+    ASSERT_TRUE(mStub->WaitForRegisterNodeConnection());
+
+    iamanager::v7::IAMIncomingMessages incomingMsg;
+    incomingMsg.mutable_start_provisioning_request()->set_node_id("test-node");
+
+    ASSERT_TRUE(mStub->SendIncomingMessage(incomingMsg));
+
+    // Base class does not support incoming messages: the service drops the connection.
+    iamanager::v7::IAMOutgoingMessages outgoingMsg;
+    outgoingMsg.mutable_node_info()->set_node_id("test-node");
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+
+    while (mService->SendMessage(outgoingMsg).IsNone() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+
+    EXPECT_TRUE(mService->SendMessage(outgoingMsg).Is(aos::ErrorEnum::eCanceled));
+
+    EXPECT_EQ(mService->Stop(), aos::ErrorEnum::eNone);
+}

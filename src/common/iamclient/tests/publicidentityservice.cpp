@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <future>
+
 #include <gtest/gtest.h>
 
 #include <common/iamclient/publicidentityservice.hpp>
@@ -174,4 +176,122 @@ TEST_F(PublicIdentityServiceTest, Reconnect)
 
     err = mService->UnsubscribeListener(listener);
     EXPECT_EQ(err, aos::ErrorEnum::eNone);
+}
+
+TEST_F(PublicIdentityServiceTest, InitWithTLSCredentials)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetTLSClientCredentials()).WillOnce(Invoke(&MakeInsecureCredentials));
+
+    PublicIdentityService service;
+
+    ASSERT_EQ(service.Init("localhost:8006", tlsCredentials, false), aos::ErrorEnum::eNone);
+
+    mStub->SetSystemInfo("secureSystem", "secureModel");
+
+    aos::SystemInfo info;
+
+    EXPECT_EQ(service.GetSystemInfo(info), aos::ErrorEnum::eNone);
+    EXPECT_STREQ(info.mSystemID.CStr(), "secureSystem");
+}
+
+TEST_F(PublicIdentityServiceTest, InitFailsOnTLSCredentialsError)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetTLSClientCredentials()).WillOnce(Invoke(&MakeCredentialsError));
+
+    PublicIdentityService service;
+
+    EXPECT_TRUE(service.Init("localhost:8006", tlsCredentials, false).Is(aos::ErrorEnum::eFailed));
+}
+
+TEST_F(PublicIdentityServiceTest, ReconnectWithTLSCredentials)
+{
+    TLSCredentialsMock tlsCredentials;
+
+    EXPECT_CALL(tlsCredentials, GetTLSClientCredentials())
+        .WillOnce(Invoke(&MakeInsecureCredentials))
+        .WillOnce(Invoke(&MakeInsecureCredentials))
+        .WillOnce(Invoke(&MakeCredentialsError));
+
+    PublicIdentityService service;
+
+    ASSERT_EQ(service.Init("localhost:8006", tlsCredentials, false), aos::ErrorEnum::eNone);
+
+    EXPECT_EQ(service.Reconnect(), aos::ErrorEnum::eNone);
+
+    mStub->SetSystemInfo("secureSystem", "secureModel");
+
+    aos::SystemInfo info;
+
+    EXPECT_EQ(service.GetSystemInfo(info), aos::ErrorEnum::eNone);
+    EXPECT_STREQ(info.mSystemID.CStr(), "secureSystem");
+
+    EXPECT_TRUE(service.Reconnect().Is(aos::ErrorEnum::eFailed));
+}
+
+TEST_F(PublicIdentityServiceTest, MethodsFailIfServerUnavailable)
+{
+    mStub.reset();
+
+    aos::SystemInfo                                     info;
+    aos::StaticArray<aos::StaticString<aos::cIDLen>, 1> subjects;
+
+    EXPECT_TRUE(mService->GetSystemInfo(info).Is(aos::ErrorEnum::eRuntime));
+    EXPECT_TRUE(mService->GetSubjects(subjects).Is(aos::ErrorEnum::eRuntime));
+}
+
+TEST_F(PublicIdentityServiceTest, GetSubjectsFailsIfResultArrayIsTooSmall)
+{
+    mStub->SetSubjects({"subject1", "subject2"});
+
+    aos::StaticArray<aos::StaticString<aos::cIDLen>, 1> subjects;
+
+    EXPECT_TRUE(mService->GetSubjects(subjects).Is(aos::ErrorEnum::eNoMemory));
+}
+
+TEST_F(PublicIdentityServiceTest, UnsubscribeWithoutSubscription)
+{
+    SubjectsListenerMock listener;
+
+    EXPECT_EQ(mService->UnsubscribeListener(listener), aos::ErrorEnum::eNone);
+}
+
+TEST_F(PublicIdentityServiceTest, DestructorClosesActiveSubscription)
+{
+    SubjectsListenerMock listener;
+
+    ASSERT_EQ(mService->SubscribeListener(listener), aos::ErrorEnum::eNone);
+    ASSERT_TRUE(mStub->WaitForConnection());
+
+    EXPECT_CALL(listener, SubjectsChanged(_)).Times(0);
+
+    mService.reset();
+}
+
+TEST_F(PublicIdentityServiceTest, SubscriptionSkipsMessagesThatCanNotBeConverted)
+{
+    SubjectsListenerMock listener;
+    std::promise<void>   notified;
+
+    ASSERT_EQ(mService->SubscribeListener(listener), aos::ErrorEnum::eNone);
+    ASSERT_TRUE(mStub->WaitForConnection());
+
+    EXPECT_CALL(listener, SubjectsChanged(_)).WillOnce(Invoke([&notified](const auto& subjects) {
+        EXPECT_EQ(subjects.Size(), 1);
+        EXPECT_STREQ(subjects[0].CStr(), "valid");
+
+        notified.set_value();
+    }));
+
+    std::vector<std::string> tooManySubjects(aos::cMaxNumSubjects + 1, "subject");
+
+    ASSERT_TRUE(mStub->SendSubjectsChanged(tooManySubjects));
+    ASSERT_TRUE(mStub->SendSubjectsChanged({"valid"}));
+
+    ASSERT_EQ(notified.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    EXPECT_EQ(mService->UnsubscribeListener(listener), aos::ErrorEnum::eNone);
 }

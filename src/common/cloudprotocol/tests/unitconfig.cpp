@@ -476,4 +476,41 @@ TEST_F(CloudProtocolUnitConfig, UnitConfigRoundTrip)
     CompareUnitConfig(*parsedConfig, *originalConfig);
 }
 
+TEST_F(CloudProtocolUnitConfig, NodeConfigFromJSONFailsOnInvalidInput)
+{
+    const std::vector<std::string> cInvalidJSONs = {
+        R"({"version":"1.0.0"})",
+        R"({"nodeGroupSubject":{"id":"type"}})",
+        R"({"nodeGroupSubject":{"codename":"type"},"node":{"id":"node"}})",
+        R"({"nodeGroupSubject":{"codename":"type"},"priority":"abc"})",
+    };
+
+    for (const auto& cJSON : cInvalidJSONs) {
+        auto [json, err] = common::utils::ParseJson(cJSON);
+        ASSERT_TRUE(err.IsNone()) << cJSON;
+
+        auto nodeConfig = std::make_unique<NodeConfig>();
+
+        err = FromJSON(common::utils::CaseInsensitiveObjectWrapper(json), *nodeConfig);
+        EXPECT_FALSE(err.IsNone()) << cJSON;
+    }
+}
+
+TEST_F(CloudProtocolUnitConfig, UnitConfigFromJSONFailsOnInvalidInput)
+{
+    const std::vector<std::string> cInvalidJSONs = {
+        R"({"formatVersion":"1.0.0","version":"1.0.0","nodes":[{"nodeGroupSubject":{"id":"type"}}]})",
+    };
+
+    for (const auto& cJSON : cInvalidJSONs) {
+        auto [json, err] = common::utils::ParseJson(cJSON);
+        ASSERT_TRUE(err.IsNone()) << cJSON;
+
+        auto unitConfig = std::make_unique<UnitConfig>();
+
+        err = FromJSON(common::utils::CaseInsensitiveObjectWrapper(json), *unitConfig);
+        EXPECT_FALSE(err.IsNone()) << cJSON;
+    }
+}
+
 } // namespace aos::common::cloudprotocol

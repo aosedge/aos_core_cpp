@@ -18,6 +18,10 @@ class CloudConnectionStub : public cloudconnection::CloudConnectionItf {
 public:
     Error SubscribeListener(cloudconnection::ConnectionListenerItf& listener) override
     {
+        if (!mSubscribeError.IsNone()) {
+            return mSubscribeError;
+        }
+
         mListener = &listener;
 
         return ErrorEnum::eNone;
@@ -25,6 +29,10 @@ public:
 
     Error UnsubscribeListener(cloudconnection::ConnectionListenerItf& listener) override
     {
+        if (!mUnsubscribeError.IsNone()) {
+            return mUnsubscribeError;
+        }
+
         if (mListener == &listener) {
             mListener = nullptr;
         }
@@ -58,7 +66,23 @@ public:
 
     bool IsConnected() const override { return mIsConnected; }
 
+    /**
+     * Sets error returned by SubscribeListener.
+     *
+     * @param err error.
+     */
+    void SetSubscribeError(const Error& err) { mSubscribeError = err; }
+
+    /**
+     * Sets error returned by UnsubscribeListener.
+     *
+     * @param err error.
+     */
+    void SetUnsubscribeError(const Error& err) { mUnsubscribeError = err; }
+
 private:
+    Error                                   mSubscribeError;
+    Error                                   mUnsubscribeError;
     cloudconnection::ConnectionListenerItf* mListener {};
     bool                                    mIsConnected {};
 };

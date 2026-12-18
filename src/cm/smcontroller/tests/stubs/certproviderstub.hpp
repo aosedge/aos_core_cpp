@@ -24,7 +24,7 @@ public:
         (void)serial;
         (void)resCert;
 
-        return ErrorEnum::eNone;
+        return mGetCertKeyError;
     }
 
     Error GetRootCerts(Array<CertInfo>& resCerts) const override
@@ -37,6 +37,10 @@ public:
     Error SubscribeCertKeyListener(const String& storageID, CertKeyListenerItf& certListener) override
     {
         (void)storageID;
+
+        if (!mSubscribeError.IsNone()) {
+            return mSubscribeError;
+        }
 
         mListener = &certListener;
 
@@ -63,8 +67,24 @@ public:
 
     CertKeyListenerItf* GetListener() const { return mListener; }
 
+    /**
+     * Sets error returned by GetCertKey.
+     *
+     * @param err error.
+     */
+    void SetGetCertKeyError(const Error& err) { mGetCertKeyError = err; }
+
+    /**
+     * Sets error returned by SubscribeCertKeyListener.
+     *
+     * @param err error.
+     */
+    void SetSubscribeError(const Error& err) { mSubscribeError = err; }
+
 private:
     CertKeyListenerItf* mListener {};
+    Error               mGetCertKeyError;
+    Error               mSubscribeError;
 };
 
 } // namespace aos::iamclient

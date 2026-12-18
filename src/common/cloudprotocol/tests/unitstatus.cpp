@@ -492,4 +492,37 @@ TEST_F(CloudProtocolUnitStatus, NodeInfo)
     EXPECT_EQ(*outNodeInfo, *inNodeInfo);
 }
 
+TEST_F(CloudProtocolUnitStatus, NodeInfoFromJSONFailsOnInvalidInput)
+{
+    const std::string cValidCPU = R"({"modelName":"cpu","totalNumCores":1,"totalNumThreads":1,)"
+                                  R"("archInfo":{"architecture":"amd64"}})";
+
+    auto makeJSON = [&](const std::string& identity, const std::string& group, const std::string& osInfo,
+                        const std::string& cpu) {
+        return R"({"identity":)" + identity + R"(,"nodeGroupSubject":)" + group + R"(,"maxDMIPS":1,"totalRAM":1)"
+            + (osInfo.empty() ? "" : R"(,"osInfo":)" + osInfo) + R"(,"cpus":[)" + cpu + R"(]})";
+    };
+
+    const std::string cIdentity = R"({"codename":"node"})";
+    const std::string cGroup    = R"({"codename":"type"})";
+    const std::string cOSInfo   = R"({"os":"linux"})";
+
+    const std::vector<std::string> cInvalidJSONs = {
+        makeJSON(R"({"id":"node"})", cGroup, cOSInfo, cValidCPU),
+        makeJSON(cIdentity, R"({"id":"type"})", cOSInfo, cValidCPU),
+        makeJSON(cIdentity, cGroup, "", cValidCPU),
+        makeJSON(cIdentity, cGroup, cOSInfo, R"({"modelName":"cpu","totalNumCores":1,"totalNumThreads":1})"),
+    };
+
+    for (const auto& cJSON : cInvalidJSONs) {
+        auto [json, err] = common::utils::ParseJson(cJSON);
+        ASSERT_TRUE(err.IsNone()) << cJSON;
+
+        auto nodeInfo = std::make_unique<NodeInfo>();
+
+        err = FromJSON(common::utils::CaseInsensitiveObjectWrapper(json), *nodeInfo);
+        EXPECT_FALSE(err.IsNone()) << cJSON;
+    }
+}
+
 } // namespace aos::common::cloudprotocol

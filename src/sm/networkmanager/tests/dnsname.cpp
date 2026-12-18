@@ -402,3 +402,159 @@ TEST_F(DNSNameTest, RemoveServerKillFailureStillWipesAndForgets)
     // StrictMock: the server is forgotten, a second remove does not kill again.
     EXPECT_TRUE(mName.RemoveServer("net1").IsNone());
 }
+
+/***********************************************************************************************************************
+ * Error paths
+ **********************************************************************************************************************/
+
+TEST_F(DNSNameTest, RemoveOrphansWithoutStorageDirIsNoOp)
+{
+    StaticArray<StaticString<cIDLen>, cMaxNumOwners> known;
+
+    EXPECT_TRUE(mName.RemoveOrphans(known).IsNone());
+    EXPECT_FALSE(std::filesystem::exists(mRoot));
+}
+
+TEST_F(DNSNameTest, RemoveOrphansWipesDirEvenIfKillFails)
+{
+    const auto orphanDir = mRoot / "orphan1";
+
+    WritePidFile(orphanDir, cOrphanPID);
+
+    EXPECT_CALL(mSpawner, Kill(cOrphanPID)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+
+    StaticArray<StaticString<cIDLen>, cMaxNumOwners> known;
+
+    EXPECT_TRUE(mName.RemoveOrphans(known).IsNone());
+    EXPECT_FALSE(std::filesystem::exists(orphanDir));
+}
+
+TEST_F(DNSNameTest, RemoveOrphansIgnoresInvalidPidFilesAndRegularFiles)
+{
+    std::filesystem::create_directories(mRoot / "empty");
+    std::ofstream(mRoot / "empty" / "pidfile") << "\n";
+
+    std::filesystem::create_directories(mRoot / "garbage");
+    std::ofstream(mRoot / "garbage" / "pidfile") << "not-a-pid\n";
+
+    std::filesystem::create_directories(mRoot / "nopid");
+
+    std::ofstream(mRoot / "regular-file") << "data";
+
+    // StrictMock asserts nothing is killed.
+    StaticArray<StaticString<cIDLen>, cMaxNumOwners> known;
+
+    EXPECT_TRUE(mName.RemoveOrphans(known).IsNone());
+
+    EXPECT_FALSE(std::filesystem::exists(mRoot / "empty"));
+    EXPECT_FALSE(std::filesystem::exists(mRoot / "garbage"));
+    EXPECT_FALSE(std::filesystem::exists(mRoot / "nopid"));
+    EXPECT_TRUE(std::filesystem::exists(mRoot / "regular-file"));
+}
+
+TEST_F(DNSNameTest, RemoveOrphansToleratesUnreadableStoragePath)
+{
+    // The storage path is a regular file, so it can not be iterated.
+    std::ofstream(mRoot) << "data";
+
+    StaticArray<StaticString<cIDLen>, cMaxNumOwners> known;
+
+    EXPECT_TRUE(mName.RemoveOrphans(known).IsNone());
+}
+
+TEST_F(DNSNameTest, CreateServerFailsIfStorageDirCannotBeCreated)
+{
+    std::ofstream(mRoot) << "data";
+
+    auto [handle, err] = mName.CreateServer("net1", MakeParams());
+
+    EXPECT_FALSE(err.IsNone());
+    EXPECT_EQ(handle, nullptr);
+}
+
+TEST_F(DNSNameTest, CreateServerFailsIfSpawnFails)
+{
+    EXPECT_CALL(mSpawner, Spawn(_, _))
+        .WillOnce(Return(RetWithError<Poco::Process::PID> {0, Error(ErrorEnum::eFailed)}));
+
+    auto [handle, err] = mName.CreateServer("net1", MakeParams());
+
+    EXPECT_FALSE(err.IsNone());
+    EXPECT_EQ(handle, nullptr);
+}
+
+TEST_F(DNSNameTest, CreateServerRespawnsIfCmdLineUnavailable)
+{
+    const auto storageDir = mRoot / "net1";
+
+    WritePidFile(storageDir, cAdoptPID);
+
+    InSequence seq;
+
+    EXPECT_CALL(mSpawner, IsAlive(cAdoptPID)).WillOnce(Return(true));
+    EXPECT_CALL(mSpawner, GetCmdLine(cAdoptPID))
+        .WillOnce(Return(RetWithError<std::string> {"", Error(ErrorEnum::eNotFound)}));
+    EXPECT_CALL(mSpawner, Spawn(_, _))
+        .WillOnce(Return(RetWithError<Poco::Process::PID> {cRespawnPID, ErrorEnum::eNone}));
+
+    auto [handle, err] = mName.CreateServer("net1", MakeParams());
+
+    EXPECT_TRUE(err.IsNone());
+    EXPECT_NE(handle, nullptr);
+}
+
+// The hosts file can neither be read nor created: a dangling symlink points to a missing directory.
+TEST_F(DNSNameTest, CreateServerRollsBackIfServerInitFails)
+{
+    const auto storageDir = mRoot / "net1";
+
+    std::filesystem::create_directories(storageDir);
+    std::filesystem::create_symlink(mRoot / "missing" / "addnhosts", storageDir / "addnhosts");
+
+    InSequence seq;
+
+    EXPECT_CALL(mSpawner, Spawn(_, _))
+        .WillOnce(Return(RetWithError<Poco::Process::PID> {cSpawnedPID, ErrorEnum::eNone}));
+    EXPECT_CALL(mSpawner, Kill(cSpawnedPID)).WillOnce(Return(ErrorEnum::eNone));
+
+    auto [handle, err] = mName.CreateServer("net1", MakeParams());
+
+    EXPECT_FALSE(err.IsNone());
+    EXPECT_EQ(handle, nullptr);
+    EXPECT_FALSE(std::filesystem::exists(storageDir));
+}
+
+TEST_F(DNSNameTest, CreateServerRollbackToleratesKillFailure)
+{
+    const auto storageDir = mRoot / "net1";
+
+    std::filesystem::create_directories(storageDir);
+    std::filesystem::create_symlink(mRoot / "missing" / "addnhosts", storageDir / "addnhosts");
+
+    EXPECT_CALL(mSpawner, Spawn(_, _))
+        .WillOnce(Return(RetWithError<Poco::Process::PID> {cSpawnedPID, ErrorEnum::eNone}));
+    EXPECT_CALL(mSpawner, Kill(cSpawnedPID)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+
+    auto [handle, err] = mName.CreateServer("net1", MakeParams());
+
+    EXPECT_FALSE(err.IsNone());
+    EXPECT_EQ(handle, nullptr);
+    EXPECT_FALSE(std::filesystem::exists(storageDir));
+}
+
+TEST_F(DNSNameTest, RemoveServerReportsKillFailureAndWipesDir)
+{
+    const auto storageDir = mRoot / "net1";
+
+    EXPECT_CALL(mSpawner, Spawn(_, _))
+        .WillOnce(Return(RetWithError<Poco::Process::PID> {cSpawnedPID, ErrorEnum::eNone}));
+
+    auto [handle, err] = mName.CreateServer("net1", MakeParams());
+
+    ASSERT_TRUE(err.IsNone());
+
+    EXPECT_CALL(mSpawner, Kill(cSpawnedPID)).WillOnce(Return(Error(ErrorEnum::eFailed)));
+
+    EXPECT_FALSE(mName.RemoveServer("net1").IsNone());
+    EXPECT_FALSE(std::filesystem::exists(storageDir));
+}
