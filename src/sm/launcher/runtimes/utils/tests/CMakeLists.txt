@@ -14,7 +14,7 @@ set(TARGET_NAME utils_test)
 # Sources
 # ######################################################################################################################
 
-set(SOURCES systemdrebooter.cpp systemdupdatechecker.cpp utils.cpp)
+set(SOURCES kernelbootidprovider.cpp systemdrebooter.cpp systemdupdatechecker.cpp utils.cpp)
 
 # ######################################################################################################################
 # Libraries

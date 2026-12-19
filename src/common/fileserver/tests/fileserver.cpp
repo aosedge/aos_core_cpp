@@ -35,6 +35,7 @@
 #include <core/iam/tests/mocks/certloadermock.hpp>
 
 #include <common/fileserver/fileserver.hpp>
+#include <common/utils/filesystem.hpp>
 #include <common/utils/httpstatus.hpp>
 
 using namespace testing;
@@ -155,12 +156,6 @@ protected:
     std::atomic_int                        mFailCall {0};
     std::atomic_int                        mFailErrno {0};
 };
-
-void WriteFile(const std::string& path, const std::string& content)
-{
-    std::ofstream file(path, std::ios::trunc);
-    file << content;
-}
 
 std::string LargeContent()
 {
@@ -356,7 +351,7 @@ TEST_F(FileserverRotationTest, MutualTLSRejectsUntrustedClientCertificate)
     Init();
     ASSERT_TRUE(mServer->Start().IsNone());
     auto                          context = Poco::makeAuto<Poco::Net::Context>(Poco::Net::Context::TLS_CLIENT_USE,
-        CERTIFICATES_DIR "/ca_old.key", CERTIFICATES_DIR "/ca_old.pem", mCA, Poco::Net::Context::VERIFY_STRICT);
+                                 CERTIFICATES_DIR "/ca_old.key", CERTIFICATES_DIR "/ca_old.pem", mCA, Poco::Net::Context::VERIFY_STRICT);
     Poco::Net::HTTPSClientSession session("localhost", mPort, context);
     session.setTimeout(Poco::Timespan(2, 0));
     Poco::Net::HTTPRequest  request(Poco::Net::HTTPRequest::HTTP_GET, "/test.txt");
@@ -671,7 +666,7 @@ TEST_F(FileRequestHandlerTest, DownloadFileWithDifferentMimeTypes)
 
 TEST_F(FileRequestHandlerTest, DownloadBrokenFileReturnsIntegrityError)
 {
-    WriteFile("download/blob.dat", "blob content");
+    ASSERT_TRUE(common::utils::WriteFile("download/blob.dat", "blob content").IsNone());
 
     FailRead(1, EBADMSG);
 
@@ -686,7 +681,7 @@ TEST_F(FileRequestHandlerTest, ReadErrorBeforeHeadersReturnsIntegrityStatus)
 {
     const std::string content = "blob content";
 
-    WriteFile("download/blob.dat", content);
+    ASSERT_TRUE(common::utils::WriteFile("download/blob.dat", content).IsNone());
 
     for (auto err : {EIO, EUCLEAN}) {
         FailRead(1, err);
@@ -707,7 +702,7 @@ TEST_F(FileRequestHandlerTest, ReadErrorBeforeHeadersReturnsIntegrityStatus)
 
 TEST_F(FileRequestHandlerTest, ReadErrorBeforeHeadersReturnsInternalError)
 {
-    WriteFile("download/blob.dat", "blob content");
+    ASSERT_TRUE(common::utils::WriteFile("download/blob.dat", "blob content").IsNone());
 
     FailRead(1, EACCES);
 
@@ -720,7 +715,7 @@ TEST_F(FileRequestHandlerTest, ReadErrorAfterHeadersMarksFile)
 {
     const auto content = LargeContent();
 
-    WriteFile("download/large.dat", content);
+    ASSERT_TRUE(common::utils::WriteFile("download/large.dat", content).IsNone());
 
     FailRead(2, EIO);
 
@@ -748,7 +743,7 @@ TEST_F(FileRequestHandlerTest, ModifiedFileDropsMark)
 {
     const auto content = LargeContent();
 
-    WriteFile("download/large.dat", content);
+    ASSERT_TRUE(common::utils::WriteFile("download/large.dat", content).IsNone());
 
     FailRead(2, EIO);
 
@@ -760,7 +755,7 @@ TEST_F(FileRequestHandlerTest, ModifiedFileDropsMark)
     const std::string newContent = "new content";
     auto              mtime      = std::filesystem::last_write_time("download/large.dat");
 
-    WriteFile("download/large.dat", newContent);
+    ASSERT_TRUE(common::utils::WriteFile("download/large.dat", newContent).IsNone());
     std::filesystem::last_write_time("download/large.dat", mtime + std::chrono::seconds(10));
 
     ResetRead();
@@ -775,7 +770,7 @@ TEST_F(FileRequestHandlerTest, PathTraversalReturnsNotFound)
 {
     const std::string secret = "outside secret content";
 
-    WriteFile("outside_secret.txt", secret);
+    ASSERT_TRUE(common::utils::WriteFile("outside_secret.txt", secret).IsNone());
 
     for (const auto& uri : {"../outside_secret.txt", "/../outside_secret.txt", "../../outside_secret.txt",
              "/dir/../../outside_secret.txt"}) {
@@ -792,7 +787,7 @@ TEST_F(FileRequestHandlerTest, DownloadLargeFileSuccess)
 {
     const auto content = LargeContent();
 
-    WriteFile("download/large.dat", content);
+    ASSERT_TRUE(common::utils::WriteFile("download/large.dat", content).IsNone());
 
     Poco::Net::HTTPClientSession session("localhost", mPort);
     Poco::Net::HTTPRequest       request(Poco::Net::HTTPRequest::HTTP_GET, "/large.dat");
@@ -815,7 +810,7 @@ TEST_F(FileRequestHandlerTest, HeadFileReturnsHeadersOnly)
 {
     const std::string content = "head content";
 
-    WriteFile("download/head.dat", content);
+    ASSERT_TRUE(common::utils::WriteFile("download/head.dat", content).IsNone());
 
     Poco::Net::HTTPClientSession session("localhost", mPort);
     Poco::Net::HTTPRequest       request(Poco::Net::HTTPRequest::HTTP_HEAD, "/head.dat");

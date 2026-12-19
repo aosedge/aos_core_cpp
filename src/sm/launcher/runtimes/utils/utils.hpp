@@ -25,6 +25,17 @@ namespace aos::sm::launcher::utils {
 Error CreateRuntimeInfo(
     const std::string& runtimeType, const NodeInfo& nodeInfo, size_t maxInstances, RuntimeInfo& runtimeInfo);
 
+/**
+ * Returns version from the first line of version file: VERSION="<version>".
+ *
+ * Whitespace around the key, the separator and the value is ignored. The version may be enclosed in a pair of double
+ * or single quotes and must be a valid semantic version. Any other first line is an invalid format.
+ *
+ * @param versionFilePath version file path.
+ * @return RetWithError<StaticString<cVersionLen>>.
+ */
+RetWithError<StaticString<cVersionLen>> GetCurrentVersion(const std::string& versionFilePath);
+
 } // namespace aos::sm::launcher::utils
 
 #endif
