@@ -8,6 +8,7 @@
 #define AOS_COMMON_NETWORK_NAMESPACEMANAGER_HPP_
 
 #include <filesystem>
+#include <string>
 
 #include <core/sm/networkmanager/itf/interfacemanager.hpp>
 #include <core/sm/networkmanager/itf/namespacemanager.hpp>
@@ -19,6 +20,16 @@ namespace aos::common::network {
  */
 class NamespaceManager : public sm::networkmanager::NamespaceManagerItf {
 public:
+    /**
+     * Constructor.
+     *
+     * @param netNSDir directory where network namespaces are mounted.
+     */
+    explicit NamespaceManager(const std::string& netNSDir = cDefaultNetNSDir)
+        : mNetNSDir(netNSDir)
+    {
+    }
+
     /**
      * Initializes namespace manager.
      *
@@ -59,10 +70,11 @@ public:
     Error DeleteNetworkNamespace(const String& ns) override;
 
 private:
-    static constexpr auto cPathToNetNs  = "/run/netns";
-    static constexpr auto cNSLen        = 64;
-    static constexpr auto cNSPathFormat = "/proc/%d/task/%d/ns/net";
+    static constexpr auto cDefaultNetNSDir = "/run/netns";
+    static constexpr auto cNSLen           = 64;
+    static constexpr auto cNSPathFormat    = "/proc/%d/task/%d/ns/net";
 
+    std::filesystem::path                    mNetNSDir;
     sm::networkmanager::InterfaceManagerItf* mNetIf = nullptr;
 };
 

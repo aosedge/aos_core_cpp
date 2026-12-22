@@ -35,7 +35,8 @@ namespace {
  * Consts
  **********************************************************************************************************************/
 
-constexpr auto cNetNSDir = "/run/netns";
+// Own directory is used instead of /run/netns, which is writable by root only.
+const auto cNetNSDir = std::filesystem::absolute("testNetNS");
 
 } // namespace
 
@@ -49,9 +50,8 @@ protected:
     {
         aos::tests::utils::InitLog();
 
-        mNetNSDirExisted = std::filesystem::exists(cNetNSDir);
-        mNSName          = "aos-nsmgr-test-" + std::to_string(getpid());
-        mNSPath          = std::string(cNetNSDir) + "/" + mNSName;
+        mNSName = "aos-nsmgr-test-" + std::to_string(getpid());
+        mNSPath = (cNetNSDir / mNSName).string();
 
         mNetNS = std::make_unique<tests::PrivateNetNS>();
 
@@ -71,9 +71,7 @@ protected:
         mNetNS.reset();
 
         // Remove the directory created by Init, it is removed only when empty.
-        if (!mNetNSDirExisted) {
-            std::filesystem::remove(cNetNSDir, ec);
-        }
+        std::filesystem::remove(cNetNSDir, ec);
     }
 
     bool HasNetAdmin() const { return mNetNS->HasNetAdmin(); }
@@ -86,11 +84,10 @@ protected:
         ASSERT_TRUE(file.good());
     }
 
-    bool                                                 mNetNSDirExisted {};
     std::string                                          mNSName;
     std::string                                          mNSPath;
     StrictMock<sm::networkmanager::InterfaceManagerMock> mInterfaceManager;
-    NamespaceManager                                     mManager;
+    NamespaceManager                                     mManager {cNetNSDir.string()};
     std::unique_ptr<tests::PrivateNetNS>                 mNetNS;
 };
 
