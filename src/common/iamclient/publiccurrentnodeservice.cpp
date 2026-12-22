@@ -73,12 +73,15 @@ Error PublicCurrentNodeService::Reconnect()
         mCredentials = credentials;
     }
 
-    mStub = iamanager::v7::IAMPublicCurrentNodeService::NewStub(
+    auto stub = iamanager::v7::IAMPublicCurrentNodeService::NewStub(
         grpc::CreateCustomChannel(mIAMPublicServerURL, mCredentials, common::utils::CreateGRPCChannelArguments()));
 
+    // Subscription threads use the old stub until they are reconnected: release it only after that.
     if (mSubscriptionManager) {
-        mSubscriptionManager->Reconnect(mStub.get());
+        mSubscriptionManager->Reconnect(stub.get());
     }
+
+    mStub = std::move(stub);
 
     return ErrorEnum::eNone;
 }
