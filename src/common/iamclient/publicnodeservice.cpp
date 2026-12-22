@@ -294,11 +294,7 @@ Error PublicNodesService::RegisterNode()
             return ErrorEnum::eNone;
         }
 
-        mStub = iamanager::v7::IAMPublicNodesService::NewStub(channel);
-
-        if (mSubscriptionManager) {
-            mSubscriptionManager->Reconnect(mStub.get());
-        }
+        ReplaceStub(iamanager::v7::IAMPublicNodesService::NewStub(channel));
 
         mRegisterNodeCtx = std::make_unique<grpc::ClientContext>();
 
@@ -393,14 +389,20 @@ Error PublicNodesService::RebuildStub()
         return Error(ErrorEnum::eRuntime, "no credentials configured");
     }
 
-    mStub = iamanager::v7::IAMPublicNodesService::NewStub(grpc::CreateCustomChannel(
-        mIAMPublicServerURL, mCredentials[mActiveCredentialIdx], common::utils::CreateGRPCChannelArguments()));
-
-    if (mSubscriptionManager) {
-        mSubscriptionManager->Reconnect(mStub.get());
-    }
+    ReplaceStub(iamanager::v7::IAMPublicNodesService::NewStub(grpc::CreateCustomChannel(
+        mIAMPublicServerURL, mCredentials[mActiveCredentialIdx], common::utils::CreateGRPCChannelArguments())));
 
     return ErrorEnum::eNone;
+}
+
+void PublicNodesService::ReplaceStub(std::unique_ptr<iamanager::v7::IAMPublicNodesService::Stub> stub)
+{
+    // Subscription threads use the old stub until they are reconnected: release it only after that.
+    if (mSubscriptionManager) {
+        mSubscriptionManager->Reconnect(stub.get());
+    }
+
+    mStub = std::move(stub);
 }
 
 void PublicNodesService::SwitchCredential()

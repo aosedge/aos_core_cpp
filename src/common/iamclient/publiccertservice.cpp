@@ -81,18 +81,21 @@ Error PublicCertService::Reconnect()
         mCredentials = credentials;
     }
 
-    mStub = iamanager::v7::IAMPublicCertificateService::NewStub(
+    auto stub = iamanager::v7::IAMPublicCertificateService::NewStub(
         grpc::CreateCustomChannel(mIAMPublicServerURL, mCredentials, common::utils::CreateGRPCChannelArguments()));
 
+    // Subscription threads use the old stub until they are reconnected: release it only after that.
     for (const auto& [storageID, manager] : mCertKeySubscriptions) {
         if (manager) {
-            manager->Reconnect(mStub.get());
+            manager->Reconnect(stub.get());
         }
     }
 
     if (mRootCertsSubscription) {
-        mRootCertsSubscription->Reconnect(mStub.get());
+        mRootCertsSubscription->Reconnect(stub.get());
     }
+
+    mStub = std::move(stub);
 
     return ErrorEnum::eNone;
 }

@@ -131,6 +131,7 @@ private:
     Error HandleIncomingMessage();
     Error CreateCredentials();
     Error RebuildStub();
+    void  ReplaceStub(std::unique_ptr<iamanager::v7::IAMPublicNodesService::Stub> stub);
     void  AdvanceCredential();
     void  SwitchCredential();
 
