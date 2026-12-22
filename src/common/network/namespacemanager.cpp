@@ -28,7 +28,7 @@ Error NamespaceManager::Init(sm::networkmanager::InterfaceManagerItf& netIf)
 
     mNetIf = &netIf;
 
-    (void)std::filesystem::create_directory(cPathToNetNs);
+    (void)std::filesystem::create_directory(mNetNSDir);
 
     return ErrorEnum::eNone;
 }
@@ -37,7 +37,7 @@ Error NamespaceManager::CreateNetworkNamespace(const String& ns)
 {
     LOG_DBG() << "Create network namespace: ns=" << ns;
 
-    auto path = std::filesystem::path(cPathToNetNs) / ns.CStr();
+    auto path = mNetNSDir / ns.CStr();
 
     if (std::filesystem::exists(path)) {
         return ErrorEnum::eNone;
@@ -109,7 +109,7 @@ Error NamespaceManager::CreateNetworkNamespace(const String& ns)
 
 RetWithError<bool> NamespaceManager::IsNetworkNamespaceExist(const String& ns) const
 {
-    auto path = std::filesystem::path(cPathToNetNs) / ns.CStr();
+    auto path = mNetNSDir / ns.CStr();
 
     std::error_code ec;
 
@@ -125,7 +125,7 @@ RetWithError<StaticString<cFilePathLen>> NamespaceManager::GetNetworkNamespacePa
 {
     LOG_DBG() << "Get network namespace path: ns=" << ns;
 
-    auto path = std::filesystem::path(cPathToNetNs) / ns.CStr();
+    auto path = mNetNSDir / ns.CStr();
 
     return {path.c_str(), ErrorEnum::eNone};
 }
@@ -134,7 +134,7 @@ Error NamespaceManager::DeleteNetworkNamespace(const String& ns)
 {
     LOG_DBG() << "Delete network namespace: ns=" << ns;
 
-    auto path = std::filesystem::path(cPathToNetNs) / ns.CStr();
+    auto path = mNetNSDir / ns.CStr();
 
     if (!std::filesystem::exists(path)) {
         return ErrorEnum::eNone;
