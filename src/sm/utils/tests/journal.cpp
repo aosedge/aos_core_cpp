@@ -22,10 +22,16 @@ namespace aos::sm::utils {
  * Suite
  **********************************************************************************************************************/
 
-// The local journal can be opened in any environment. In a container without journal files it is simply empty.
+// The local journal can be opened in any environment, but its content depends on the host. The match that no entry has
+// makes it look empty everywhere.
 class JournalTest : public Test {
 protected:
-    void SetUp() override { tests::utils::InitLog(); }
+    void SetUp() override
+    {
+        tests::utils::InitLog();
+
+        mJournal.AddMatch("AOS_JOURNAL_TEST=no-such-entry");
+    }
 
     // Checks that the call throws Aos exception that mentions the given text.
     template <typename F>
