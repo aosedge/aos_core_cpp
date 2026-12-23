@@ -196,9 +196,12 @@ void AosCore::InitSMController()
     config.mCMServerURL = mConfig.mCMServerURL;
 
     auto err = mSMController.Init(config, mCommunication, mIAMClient, mCertLoader, mCryptoProvider, mImageManager,
-        mAlerts, mCommunication, mCommunication, mMonitoring, mLauncher, mNodeInfoProvider, mNetworkManager,
-        mNetworkManager);
+        mAlerts, mCommunication, mCommunication, mMonitoring, mLauncher, mStatusHandler, mNodeInfoProvider,
+        mNetworkManager, mNetworkManager);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize SM controller");
+
+    err = mStatusHandler.Init(mAllocator, mNodeInfoProvider, mSMController);
+    AOS_ERROR_CHECK_AND_THROW(err, "can't initialize status handler");
 }
 
 void AosCore::StartBaseServices()
@@ -293,6 +296,17 @@ void AosCore::StartManagers()
     mCleanupManager.AddCleanup([this]() {
         if (auto err = mNetworkManager.Stop(); !err.IsNone()) {
             LOG_ERR() << "Can't stop network manager" << Log::Field(err);
+        }
+    });
+
+    // Status handler subscribes to node info provider before SM controller accepts connections, so no node is active
+    // at this moment.
+    err = mStatusHandler.Start();
+    AOS_ERROR_CHECK_AND_THROW(err, "can't start status handler");
+
+    mCleanupManager.AddCleanup([this]() {
+        if (auto err = mStatusHandler.Stop(); !err.IsNone()) {
+            LOG_ERR() << "Can't stop status handler" << Log::Field(err);
         }
     });
 

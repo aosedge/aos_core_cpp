@@ -9,6 +9,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <core/common/tests/mocks/statushandlermock.hpp>
 #include <core/common/tests/utils/log.hpp>
 
 #include <cm/networkmanager/tests/mocks/updatesubscriptionlistenermock.hpp>
@@ -50,7 +51,8 @@ protected:
 
         auto err = mSMController.Init(mConfig, mCloudConnection, mCertProvider, mCertLoader, mX509Provider,
             mBlobInfoProvider, mAlertsReceiver, mSMControllerSender, mLauncherSender, mMonitoringReceiver,
-            mInstanceStatusReceiver, mSMInfoReceiver, mNetworkProvider, mUpdateSubscriptionListener, true);
+            mInstanceStatusReceiver, mStatusHandler, mSMInfoReceiver, mNetworkProvider, mUpdateSubscriptionListener,
+            true);
         ASSERT_TRUE(err.IsNone()) << err.Message();
 
         err = mSMController.Start();
@@ -96,18 +98,19 @@ protected:
     SMController mSMController;
     Config       mConfig;
 
-    CloudConnectionStub                  mCloudConnection;
-    iamclient::CertProviderStub          mCertProvider;
-    crypto::CertLoaderStub               mCertLoader;
-    crypto::x509::ProviderStub           mX509Provider;
-    BlobInfoProviderStub                 mBlobInfoProvider;
-    alerts::ReceiverStub                 mAlertsReceiver;
-    SenderStub                           mSMControllerSender;
-    launcher::SenderStub                 mLauncherSender;
-    monitoring::ReceiverStub             mMonitoringReceiver;
-    launcher::InstanceStatusReceiverStub mInstanceStatusReceiver;
-    nodeinfoprovider::SMInfoReceiverStub mSMInfoReceiver;
-    NetworkProviderStub                  mNetworkProvider;
+    CloudConnectionStub                       mCloudConnection;
+    iamclient::CertProviderStub               mCertProvider;
+    crypto::CertLoaderStub                    mCertLoader;
+    crypto::x509::ProviderStub                mX509Provider;
+    BlobInfoProviderStub                      mBlobInfoProvider;
+    alerts::ReceiverStub                      mAlertsReceiver;
+    SenderStub                                mSMControllerSender;
+    launcher::SenderStub                      mLauncherSender;
+    monitoring::ReceiverStub                  mMonitoringReceiver;
+    launcher::InstanceStatusReceiverStub      mInstanceStatusReceiver;
+    NiceMock<aos::statushandler::HandlerMock> mStatusHandler;
+    nodeinfoprovider::SMInfoReceiverStub      mSMInfoReceiver;
+    NetworkProviderStub                       mNetworkProvider;
 
     NiceMock<networkmanager::MockUpdateSubscriptionListener> mUpdateSubscriptionListener;
 };
@@ -124,7 +127,8 @@ protected:
 
         if (auto err = mSMController.Init(mConfig, mCloudConnection, mCertProvider, mCertLoader, mX509Provider,
                 mBlobInfoProvider, mAlertsReceiver, mSMControllerSender, mLauncherSender, mMonitoringReceiver,
-                mInstanceStatusReceiver, mSMInfoReceiver, mNetworkProvider, mUpdateSubscriptionListener, insecure);
+                mInstanceStatusReceiver, mStatusHandler, mSMInfoReceiver, mNetworkProvider, mUpdateSubscriptionListener,
+                insecure);
             !err.IsNone()) {
             return err;
         }
@@ -620,18 +624,165 @@ TEST_F(SMControllerTest, InstanceStatusesReceived)
     // 3) Send instance status
     auto instanceIdent = CreateInstanceIdent("service1", "subject1", 0);
 
-    err = client.SendUpdateInstancesStatus(instanceIdent, InstanceStateEnum::eActivating);
+    std::promise<InstanceStatus> statusHandlerStatus;
+
+    EXPECT_CALL(mStatusHandler, SetInstanceStatus(_)).WillOnce(Invoke([&](const InstanceStatus& status) {
+        statusHandlerStatus.set_value(status);
+
+        return ErrorEnum::eNone;
+    }));
+
+    err = client.SendInstanceStatus(instanceIdent, InstanceStateEnum::eActivating);
     ASSERT_TRUE(err.IsNone()) << err.Message();
 
     // 4) Wait for instance status
     err = mInstanceStatusReceiver.WaitInstanceStatus(cMainNodeID, instanceIdent);
     EXPECT_TRUE(err.IsNone()) << err.Message();
 
+    // The status gets the node ID of the message.
+    auto future = statusHandlerStatus.get_future();
+
+    ASSERT_EQ(future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    auto status = future.get();
+
+    EXPECT_EQ(static_cast<const InstanceIdent&>(status), instanceIdent);
+    EXPECT_EQ(status.mNodeID, cMainNodeID);
+    EXPECT_EQ(status.mState, InstanceStateEnum::eActivating);
+
     // 5) Stop client
     err = client.Stop();
     ASSERT_TRUE(err.IsNone()) << err.Message();
 
     // 6) Wait for disconnect
+    err = mSMInfoReceiver.WaitDisconnect(cMainNodeID);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+}
+
+TEST_F(SMControllerTest, NodeInstancesStatusesReceived)
+{
+    SMClientStub client;
+
+    auto err = client.Init(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    // SM sends its node instances statuses on connect, before the SM info: the node ID is taken from the message.
+    servicemanager::v5::SMOutgoingMessages msg;
+    auto&                                  nodeStatus = *msg.mutable_node_instances_status();
+
+    nodeStatus.set_node_id(cMainNodeID);
+
+    auto* protoStatus = nodeStatus.add_instances();
+
+    protoStatus->mutable_instance()->set_item_id("service1");
+    protoStatus->mutable_instance()->set_subject_id("subject1");
+    protoStatus->set_state("active");
+
+    client.SetConnectMessages({msg});
+
+    std::promise<std::vector<InstanceStatus>> statusHandlerStatuses;
+    bool                                      smInfoReceived {true};
+
+    EXPECT_CALL(mStatusHandler, SetNodeInstancesStatuses(String(cMainNodeID), _))
+        .WillOnce(Invoke([&](const String&, const Array<InstanceStatus>& statuses) {
+            smInfoReceived = mSMInfoReceiver.HasSMInfo(cMainNodeID);
+
+            statusHandlerStatuses.set_value(std::vector<InstanceStatus>(statuses.begin(), statuses.end()));
+
+            return ErrorEnum::eNone;
+        }));
+
+    err = client.Start(mConfig.mCMServerURL);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    auto future = statusHandlerStatuses.get_future();
+
+    ASSERT_EQ(future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    auto statuses = future.get();
+
+    EXPECT_FALSE(smInfoReceived);
+    ASSERT_EQ(statuses.size(), 1);
+    EXPECT_EQ(statuses[0].mItemID, "service1");
+    EXPECT_EQ(statuses[0].mNodeID, cMainNodeID);
+    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eActive);
+
+    err = mSMInfoReceiver.WaitSMInfo(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.Stop();
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitDisconnect(cMainNodeID);
+    EXPECT_TRUE(err.IsNone()) << err.Message();
+}
+
+TEST_F(SMControllerTest, SendStatusesToNode)
+{
+    SMClientStub client;
+
+    auto err = client.Init(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.Start(mConfig.mCMServerURL);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = mSMInfoReceiver.WaitSMInfo(cMainNodeID);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    InstanceStatus status;
+
+    static_cast<InstanceIdent&>(status) = CreateInstanceIdent("service1", "subject1", 0);
+    status.mNodeID                      = cSecondaryNodeID;
+    status.mState                       = InstanceStateEnum::eActive;
+
+    // Node instances statuses: the node ID is set in the list only.
+    err = mSMController.SendNodeInstancesStatuses(cMainNodeID, cSecondaryNodeID, Array<InstanceStatus>(&status, 1));
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    servicemanager::v5::NodeInstancesStatus nodeStatus;
+
+    err = client.WaitNodeInstancesStatus(nodeStatus);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    EXPECT_EQ(nodeStatus.node_id(), cSecondaryNodeID);
+    ASSERT_EQ(nodeStatus.instances_size(), 1);
+    EXPECT_EQ(nodeStatus.instances(0).instance().item_id(), "service1");
+    EXPECT_TRUE(nodeStatus.instances(0).node_id().empty());
+
+    // Unassigned instances: empty node ID.
+    err = mSMController.SendNodeInstancesStatuses(cMainNodeID, "", Array<InstanceStatus>());
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    err = client.WaitNodeInstancesStatus(nodeStatus);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    EXPECT_TRUE(nodeStatus.node_id().empty());
+    EXPECT_EQ(nodeStatus.instances_size(), 0);
+
+    // Instance status carries its own node ID.
+    status.mState = InstanceStateEnum::eFailed;
+
+    err = mSMController.SendInstanceStatus(cMainNodeID, status);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    servicemanager::v5::InstanceStatus instanceStatus;
+
+    err = client.WaitInstanceStatus(instanceStatus);
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
+    EXPECT_EQ(instanceStatus.node_id(), cSecondaryNodeID);
+    EXPECT_EQ(instanceStatus.instance().item_id(), "service1");
+    EXPECT_EQ(instanceStatus.state(), "failed");
+
+    // Unknown target node.
+    EXPECT_TRUE(mSMController.SendInstanceStatus(cSecondaryNodeID, status).Is(ErrorEnum::eNotFound));
+    EXPECT_TRUE(mSMController.SendNodeInstancesStatuses(cSecondaryNodeID, "", Array<InstanceStatus>())
+                    .Is(ErrorEnum::eNotFound));
+
+    err = client.Stop();
+    ASSERT_TRUE(err.IsNone()) << err.Message();
+
     err = mSMInfoReceiver.WaitDisconnect(cMainNodeID);
     EXPECT_TRUE(err.IsNone()) << err.Message();
 }
@@ -1354,7 +1505,7 @@ TEST_F(SMControllerTest, InvalidSMMessagesAreSkipped)
     {
         servicemanager::v5::SMOutgoingMessages msg;
 
-        msg.mutable_update_instances_status()->add_instances()->set_state("invalid");
+        msg.mutable_instance_status()->set_state("invalid");
         client.SendOutgoingMessage(msg);
 
         msg.Clear();
@@ -1435,7 +1586,7 @@ TEST_F(SMControllerTest, ReceiverErrorsAreSkipped)
 
     auto instanceIdent = CreateInstanceIdent("service1", "subject1", 0);
 
-    err = client.SendUpdateInstancesStatus(instanceIdent, InstanceStateEnum::eActive);
+    err = client.SendInstanceStatus(instanceIdent, InstanceStateEnum::eActive);
     ASSERT_TRUE(err.IsNone()) << err.Message();
 
     err = mInstanceStatusReceiver.WaitInstanceStatus(cMainNodeID, instanceIdent);
@@ -1445,7 +1596,10 @@ TEST_F(SMControllerTest, ReceiverErrorsAreSkipped)
 
     {
         servicemanager::v5::SMOutgoingMessages msg;
-        auto*                                  status = msg.mutable_node_instances_status()->add_instances();
+
+        msg.mutable_node_instances_status()->set_node_id(cMainNodeID);
+
+        auto* status = msg.mutable_node_instances_status()->add_instances();
 
         status->mutable_instance()->set_item_id(nodeInstanceIdent.mItemID.CStr());
         status->mutable_instance()->set_subject_id(nodeInstanceIdent.mSubjectID.CStr());

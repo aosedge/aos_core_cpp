@@ -186,6 +186,44 @@ public:
         return mReceivedUnitNetworksUpdates;
     }
 
+    Error WaitNodeInstancesStatus(
+        servicemanager::v5::NodeInstancesStatus& status, std::chrono::seconds timeout = std::chrono::seconds(5))
+    {
+        std::unique_lock lock {mMutex};
+
+        if (!mStatusCV.wait_for(lock, timeout, [this]() { return !mReceivedNodeInstancesStatuses.empty(); })) {
+            return AOS_ERROR_WRAP(Error(ErrorEnum::eTimeout, "timeout waiting for node instances status"));
+        }
+
+        status = mReceivedNodeInstancesStatuses.front();
+        mReceivedNodeInstancesStatuses.erase(mReceivedNodeInstancesStatuses.begin());
+
+        return ErrorEnum::eNone;
+    }
+
+    Error WaitInstanceStatus(
+        servicemanager::v5::InstanceStatus& status, std::chrono::seconds timeout = std::chrono::seconds(5))
+    {
+        std::unique_lock lock {mMutex};
+
+        if (!mStatusCV.wait_for(lock, timeout, [this]() { return !mReceivedInstanceStatuses.empty(); })) {
+            return AOS_ERROR_WRAP(Error(ErrorEnum::eTimeout, "timeout waiting for instance status"));
+        }
+
+        status = mReceivedInstanceStatuses.front();
+        mReceivedInstanceStatuses.erase(mReceivedInstanceStatuses.begin());
+
+        return ErrorEnum::eNone;
+    }
+
+    // Messages sent on connect before the SM info, as SM sends its node instances statuses.
+    void SetConnectMessages(const std::vector<servicemanager::v5::SMOutgoingMessages>& messages)
+    {
+        std::lock_guard lock {mMutex};
+
+        mConnectMessages = messages;
+    }
+
     void SendOutgoingMessage(const servicemanager::v5::SMOutgoingMessages& msg)
     {
         std::lock_guard lock {mMutex};
@@ -335,7 +373,7 @@ public:
         mRunInstancesState = state;
     }
 
-    Error SendUpdateInstancesStatus(const InstanceIdent& instanceIdent, InstanceState state)
+    Error SendInstanceStatus(const InstanceIdent& instanceIdent, InstanceState state)
     {
         std::lock_guard lock {mMutex};
 
@@ -344,16 +382,16 @@ public:
         }
 
         servicemanager::v5::SMOutgoingMessages outMsg;
-        auto*                                  updateStatus   = outMsg.mutable_update_instances_status();
-        auto*                                  instanceStatus = updateStatus->add_instances();
+        auto*                                  instanceStatus = outMsg.mutable_instance_status();
 
         instanceStatus->mutable_instance()->set_item_id(instanceIdent.mItemID.CStr());
         instanceStatus->mutable_instance()->set_subject_id(instanceIdent.mSubjectID.CStr());
         instanceStatus->mutable_instance()->set_instance(instanceIdent.mInstance);
         instanceStatus->set_state(state.ToString().CStr());
+        instanceStatus->set_node_id(mNodeID);
 
         if (!mStream->Write(outMsg)) {
-            return AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "failed to write update instances status"));
+            return AOS_ERROR_WRAP(Error(ErrorEnum::eFailed, "failed to write instance status"));
         }
 
         return ErrorEnum::eNone;
@@ -598,6 +636,8 @@ private:
         auto* response   = responseMsg.mutable_run_instances_response();
         auto* nodeStatus = statusMsg.mutable_node_instances_status();
 
+        nodeStatus->set_node_id(mNodeID);
+
         for (const auto& instance : request.instances()) {
             servicemanager::v5::InstanceStatus instanceStatus;
 
@@ -638,6 +678,14 @@ private:
 
     void ReadLoop()
     {
+        {
+            std::lock_guard lock {mMutex};
+
+            for (const auto& msg : mConnectMessages) {
+                mStream->Write(msg);
+            }
+        }
+
         SendSMInfo();
 
         while (true) {
@@ -689,11 +737,22 @@ private:
                 if (msg.has_connection_status()) {
                     ProcessConnectionStatus(msg.connection_status());
                 }
+
+                if (msg.has_node_instances_status()) {
+                    mReceivedNodeInstancesStatuses.push_back(msg.node_instances_status());
+                    mStatusCV.notify_all();
+                }
+
+                if (msg.has_instance_status()) {
+                    mReceivedInstanceStatuses.push_back(msg.instance_status());
+                    mStatusCV.notify_all();
+                }
             }
         }
     }
 
     std::string                                               mNodeID;
+    std::vector<servicemanager::v5::SMOutgoingMessages>       mConnectMessages;
     std::string                                               mNodeConfigState {"installed"};
     std::string                                               mRunInstancesState {"activating"};
     std::atomic<bool>                                         mRunning;
@@ -713,6 +772,9 @@ private:
     std::condition_variable                                mNetworkUpdateCV;
     std::vector<servicemanager::v5::PendingFirewallUpdate> mReceivedUpdates;
     std::vector<servicemanager::v5::UnitNetworksUpdate>    mReceivedUnitNetworksUpdates;
+    std::condition_variable                                mStatusCV;
+    std::vector<servicemanager::v5::NodeInstancesStatus>   mReceivedNodeInstancesStatuses;
+    std::vector<servicemanager::v5::InstanceStatus>        mReceivedInstanceStatuses;
 };
 
 } // namespace aos::cm::smcontroller

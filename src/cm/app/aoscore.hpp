@@ -17,6 +17,7 @@
 #include <core/cm/nodeinfoprovider/nodeinfoprovider.hpp>
 #include <core/cm/rootcerts/rootcerts.hpp>
 #include <core/cm/smcontroller/itf/smcontroller.hpp>
+#include <core/cm/statushandler/statushandler.hpp>
 #include <core/cm/storagestate/storagestate.hpp>
 #include <core/cm/unitconfig/unitconfig.hpp>
 #include <core/cm/updatemanager/updatemanager.hpp>
@@ -113,6 +114,7 @@ private:
     cm::networkmanager::DNSServer                               mDNSServer;
     cm::nodeinfoprovider::NodeInfoProvider                      mNodeInfoProvider;
     cm::smcontroller::SMController                              mSMController;
+    cm::statushandler::StatusHandler                            mStatusHandler;
     cm::storagestate::StorageState                              mStorageState;
     cm::unitconfig::JSONProvider                                mJSONProvider;
     cm::unitconfig::UnitConfig                                  mUnitConfig;

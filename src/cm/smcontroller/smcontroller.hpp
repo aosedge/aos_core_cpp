@@ -23,6 +23,7 @@
 #include <core/cm/nodeinfoprovider/itf/sminforeceiver.hpp>
 #include <core/cm/smcontroller/itf/logprovider.hpp>
 #include <core/cm/smcontroller/itf/smcontroller.hpp>
+#include <core/cm/statushandler/itf/sender.hpp>
 #include <core/cm/unitconfig/itf/nodeconfighandler.hpp>
 #include <core/common/cloudconnection/itf/cloudconnection.hpp>
 #include <core/common/crypto/itf/certloader.hpp>
@@ -44,6 +45,7 @@ namespace aos::cm::smcontroller {
  */
 class SMController : public SMControllerItf,
                      public aos::networkmanager::PendingUpdateHandlerItf,
+                     public cm::statushandler::SenderItf,
                      private cloudconnection::ConnectionListenerItf,
                      private NodeConnectionStatusListenerItf,
                      private aos::iamclient::CertKeyListenerItf,
@@ -64,6 +66,7 @@ public:
      * @param envVarsStatusSender env vars status sender.
      * @param monitoringReceiver monitoring receiver.
      * @param instanceStatusReceiver instance status receiver.
+     * @param statusHandler instances status handler.
      * @param smInfoReceiver SM info receiver.
      * @param networkProvider network provider.
      * @param updateSubscriptionListener network update subscription listener.
@@ -73,8 +76,9 @@ public:
     Error Init(const Config& config, cloudconnection::CloudConnectionItf& cloudConnection,
         aos::iamclient::CertProviderItf& certProvider, crypto::CertLoaderItf& certLoader,
         crypto::x509::ProviderItf& cryptoProvider, common::imagemanager::BlobInfoProviderItf& blobInfoProvider,
-        alerts::ReceiverItf& alertsReceiver, SenderItf& logSender, launcher::SenderItf& envVarsStatusSender,
-        monitoring::ReceiverItf& monitoringReceiver, launcher::InstanceStatusReceiverItf& instanceStatusReceiver,
+        alerts::ReceiverItf& alertsReceiver, smcontroller::SenderItf& logSender,
+        launcher::SenderItf& envVarsStatusSender, monitoring::ReceiverItf& monitoringReceiver,
+        launcher::InstanceStatusReceiverItf& instanceStatusReceiver, aos::statushandler::HandlerItf& statusHandler,
         nodeinfoprovider::SMInfoReceiverItf& smInfoReceiver, aos::networkmanager::NetworkProviderItf& networkProvider,
         cm::networkmanager::UpdateSubscriptionListenerItf& updateSubscriptionListener, bool insecureConn = false);
 
@@ -184,6 +188,30 @@ public:
      */
     void OnUnitNetworksUpdate(const String& nodeID, const Array<StaticString<cIDLen>>& networkIDs) override;
 
+    //
+    // cm::statushandler::SenderItf interface methods
+    //
+
+    /**
+     * Sends instance status to the specified node.
+     *
+     * @param targetNodeID node ID to send the status to.
+     * @param status instance status.
+     * @return Error.
+     */
+    Error SendInstanceStatus(const String& targetNodeID, const InstanceStatus& status) override;
+
+    /**
+     * Sends instances statuses of a node to the specified node.
+     *
+     * @param targetNodeID node ID to send the statuses to.
+     * @param nodeID node ID the statuses belong to, empty for the list of unassigned instances.
+     * @param statuses instances statuses.
+     * @return Error.
+     */
+    Error SendNodeInstancesStatuses(
+        const String& targetNodeID, const String& nodeID, const Array<InstanceStatus>& statuses) override;
+
 private:
     static constexpr Duration cReconnectRetryTimeout = Time::cSeconds * 10;
 
@@ -243,7 +271,8 @@ private:
     static constexpr auto cStreamPollInterval  = std::chrono::seconds(1);
     static constexpr auto cServerShutdownDelay = std::chrono::seconds(5);
 
-    SMHandler* FindNode(const String& nodeID);
+    SMHandler*                 FindNode(const String& nodeID);
+    std::shared_ptr<SMHandler> FindLastNodeHandler(const String& nodeID);
 
     Error                     CreateServerCredentials();
     RetWithError<std::string> CorrectAddress(const std::string& addr) const;
@@ -260,10 +289,11 @@ private:
     aos::iamclient::CertProviderItf*                   mCertProvider {};
     common::imagemanager::BlobInfoProviderItf*         mBlobInfoProvider {};
     alerts::ReceiverItf*                               mAlertsReceiver {};
-    SenderItf*                                         mLogSender {};
+    smcontroller::SenderItf*                           mLogSender {};
     launcher::SenderItf*                               mEnvVarsStatusSender {};
     monitoring::ReceiverItf*                           mMonitoringReceiver {};
     launcher::InstanceStatusReceiverItf*               mInstanceStatusReceiver {};
+    aos::statushandler::HandlerItf*                    mStatusHandler {};
     nodeinfoprovider::SMInfoReceiverItf*               mSMInfoReceiver {};
     aos::networkmanager::NetworkProviderItf*           mNetworkProvider {};
     cm::networkmanager::UpdateSubscriptionListenerItf* mUpdateSubscriptionListener {};
