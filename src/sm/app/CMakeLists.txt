@@ -26,6 +26,7 @@ set(LIBRARIES
     aos::core::sm::launcher
     aos::core::sm::networkmanager
     aos::core::sm::nodeconfig
+    aos::core::sm::statushandler
     aos::common::downloader
     aos::common::iamclient
     aos::common::jsonprovider

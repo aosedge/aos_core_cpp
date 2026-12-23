@@ -90,11 +90,11 @@ public:
                 OnNodeInstancesStatus(msg.node_instances_status());
                 mNodeInstancesStatusReceived = true;
                 mCV.notify_all();
-            } else if (msg.has_update_instances_status()) {
+            } else if (msg.has_instance_status()) {
                 std::lock_guard lock {mLock};
 
-                OnUpdateInstancesStatus(msg.update_instances_status());
-                mUpdateInstancesStatusReceived = true;
+                OnInstanceStatus(msg.instance_status());
+                mInstanceStatusReceived = true;
                 mCV.notify_all();
             } else if (msg.has_instant_monitoring()) {
                 std::lock_guard lock {mLock};
@@ -271,7 +271,7 @@ public:
 
     MOCK_METHOD(void, OnSMInfo, (const smproto::SMInfo&));
     MOCK_METHOD(void, OnNodeInstancesStatus, (const smproto::NodeInstancesStatus&));
-    MOCK_METHOD(void, OnUpdateInstancesStatus, (const smproto::UpdateInstancesStatus&));
+    MOCK_METHOD(void, OnInstanceStatus, (const smproto::InstanceStatus&));
     MOCK_METHOD(void, OnInstantMonitoring, (const smproto::InstantMonitoring&));
     MOCK_METHOD(void, OnAlert, (const smproto::Alert&));
     MOCK_METHOD(void, OnNodeConfigStatus, (const smproto::NodeConfigStatus&));
@@ -280,6 +280,24 @@ public:
     MOCK_METHOD(void, OnLogData, (const smproto::LogData&));
 
     void SendEmptyMessage() { Write(smproto::SMIncomingMessages {}); }
+
+    void SendNodeInstancesStatus(const smproto::NodeInstancesStatus& status)
+    {
+        smproto::SMIncomingMessages msg;
+
+        *msg.mutable_node_instances_status() = status;
+
+        Write(msg);
+    }
+
+    void SendInstanceStatus(const smproto::InstanceStatus& status)
+    {
+        smproto::SMIncomingMessages msg;
+
+        *msg.mutable_instance_status() = status;
+
+        Write(msg);
+    }
 
     void SendRunInstancesRequest(const smproto::RunInstancesRequest& request)
     {
@@ -397,12 +415,12 @@ public:
         return received;
     }
 
-    bool WaitUpdateInstancesStatus(const std::chrono::seconds& timeout = std::chrono::seconds(4))
+    bool WaitInstanceStatus(const std::chrono::seconds& timeout = std::chrono::seconds(4))
     {
         std::unique_lock lock {mLock};
 
-        auto received                  = mCV.wait_for(lock, timeout, [this] { return mUpdateInstancesStatusReceived; });
-        mUpdateInstancesStatusReceived = false;
+        auto received           = mCV.wait_for(lock, timeout, [this] { return mInstanceStatusReceived; });
+        mInstanceStatusReceived = false;
 
         return received;
     }
@@ -501,7 +519,7 @@ private:
     bool                          mRegistered {};
     bool                          mSMInfoReceived {};
     bool                          mNodeInstancesStatusReceived {};
-    bool                          mUpdateInstancesStatusReceived {};
+    bool                          mInstanceStatusReceived {};
     bool                          mInstantMonitoringReceived {};
     bool                          mAlertReceived {};
     bool                          mNodeConfigStatusReceived {};

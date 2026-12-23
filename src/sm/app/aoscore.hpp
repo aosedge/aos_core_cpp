@@ -18,6 +18,7 @@
 #include <core/sm/launcher/launcher.hpp>
 #include <core/sm/networkmanager/networkmanager.hpp>
 #include <core/sm/nodeconfig/nodeconfig.hpp>
+#include <core/sm/statushandler/statushandler.hpp>
 
 #include <common/downloader/downloader.hpp>
 #include <common/iamclient/tlscredentials.hpp>
@@ -128,6 +129,7 @@ private:
     sm::nodeconfig::NodeConfig             mNodeConfigHandler;
     sm::resourcemanager::ResourceManager   mResourceManager;
     sm::smclient::SMClient                 mSMClient;
+    sm::statushandler::StatusHandler       mStatusHandler;
     sm::utils::SystemdConn                 mSystemdConn;
 
 private:
