@@ -145,13 +145,14 @@ public:
     Error RequestLog(const aos::RequestLog& log);
 
     /**
-     * Runs the desired set of instances on the node and waits for the initial instances statuses.
+     * Runs the desired set of instances on the node and waits for the node to accept them.
+     *
+     * The node sends its new instances statuses before the response.
      *
      * @param instances desired instances.
-     * @param[out] statuses initial instances statuses.
      * @return Error code.
      */
-    Error RunInstances(const Array<aos::InstanceInfo>& instances, Array<InstanceStatus>& statuses);
+    Error RunInstances(const Array<aos::InstanceInfo>& instances);
 
     /**
      * Gets average monitoring data.

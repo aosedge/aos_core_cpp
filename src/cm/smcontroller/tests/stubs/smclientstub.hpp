@@ -362,7 +362,7 @@ public:
     }
 
     /**
-     * Sets instance state reported in run instances responses.
+     * Sets instance state reported in the node statuses sent on run instances requests.
      *
      * @param state state.
      */
@@ -371,6 +371,18 @@ public:
         std::lock_guard lock {mMutex};
 
         mRunInstancesState = state;
+    }
+
+    /**
+     * Sets error reported in run instances responses.
+     *
+     * @param err error.
+     */
+    void SetRunInstancesError(const Error& err)
+    {
+        std::lock_guard lock {mMutex};
+
+        mRunInstancesError = err;
     }
 
     Error SendInstanceStatus(const InstanceIdent& instanceIdent, InstanceState state)
@@ -633,7 +645,6 @@ private:
         servicemanager::v5::SMOutgoingMessages responseMsg;
         servicemanager::v5::SMOutgoingMessages statusMsg;
 
-        auto* response   = responseMsg.mutable_run_instances_response();
         auto* nodeStatus = statusMsg.mutable_node_instances_status();
 
         nodeStatus->set_node_id(mNodeID);
@@ -646,13 +657,15 @@ private:
             instanceStatus.set_manifest_digest(instance.manifest_digest());
             instanceStatus.set_state(mRunInstancesState);
 
-            response->add_instances()->CopyFrom(instanceStatus);
             nodeStatus->add_instances()->CopyFrom(instanceStatus);
         }
 
-        // Reply synchronously with the initial statuses, then report the node statuses asynchronously.
-        mStream->Write(responseMsg);
+        responseMsg.mutable_run_instances_response()->mutable_error()->set_aos_code(
+            static_cast<int32_t>(mRunInstancesError.Value()));
+
+        // As SM does, report the new node statuses before the response, which carries only the error.
         mStream->Write(statusMsg);
+        mStream->Write(responseMsg);
     }
 
     void ProcessGetAverageMonitoring()
@@ -755,6 +768,7 @@ private:
     std::vector<servicemanager::v5::SMOutgoingMessages>       mConnectMessages;
     std::string                                               mNodeConfigState {"installed"};
     std::string                                               mRunInstancesState {"activating"};
+    Error                                                     mRunInstancesError;
     std::atomic<bool>                                         mRunning;
     std::thread                                               mReadThread;
     std::thread                                               mNetworkUpdateThread;

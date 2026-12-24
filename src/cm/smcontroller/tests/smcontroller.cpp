@@ -576,25 +576,21 @@ TEST_F(SMControllerTest, RunInstances)
     instance1.mManifestDigest = "image2";
     instances.PushBack(instance1);
 
-    StaticArray<InstanceStatus, 2> statuses;
-
-    // run OK: initial statuses are returned synchronously
-    err = mSMController.RunInstances(cMainNodeID, instances, statuses);
+    // run OK: the node statuses are sent before the response
+    err = mSMController.RunInstances(cMainNodeID, instances);
     ASSERT_TRUE(err.IsNone()) << err.Message();
 
-    ASSERT_EQ(statuses.Size(), 1);
-    EXPECT_EQ(static_cast<const InstanceIdent&>(statuses[0]), static_cast<const InstanceIdent&>(instance1));
-    EXPECT_EQ(statuses[0].mNodeID, cMainNodeID);
-    EXPECT_EQ(statuses[0].mRuntimeID, instance1.mRuntimeID);
-    EXPECT_EQ(statuses[0].mManifestDigest, instance1.mManifestDigest);
-    EXPECT_EQ(statuses[0].mState, InstanceStateEnum::eActivating);
-
-    // Wait for instance status
     err = mInstanceStatusReceiver.WaitInstanceStatus(cMainNodeID, instance1);
     EXPECT_TRUE(err.IsNone()) << err.Message();
 
+    // run fails on node: the error of the response is returned
+    client.SetRunInstancesError(ErrorEnum::eFailed);
+
+    err = mSMController.RunInstances(cMainNodeID, instances);
+    EXPECT_TRUE(err.Is(ErrorEnum::eFailed)) << err.Message();
+
     // run Not Found
-    err = mSMController.RunInstances(cSecondaryNodeID, instances, statuses);
+    err = mSMController.RunInstances(cSecondaryNodeID, instances);
     EXPECT_FALSE(err.IsNone()) << err.Message();
 
     // 4) Stop client
@@ -1648,7 +1644,6 @@ TEST_F(SMControllerTest, InvalidSyncResponsesAreReported)
     ASSERT_TRUE(err.IsNone()) << err.Message();
 
     client.SetNodeConfigState("invalid");
-    client.SetRunInstancesState("invalid");
 
     err = client.Start(mConfig.mCMServerURL);
     ASSERT_TRUE(err.IsNone()) << err.Message();
@@ -1659,17 +1654,6 @@ TEST_F(SMControllerTest, InvalidSyncResponsesAreReported)
     NodeConfigStatus status;
 
     err = mSMController.GetNodeConfigStatus(cMainNodeID, status);
-    EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << err.Message();
-
-    StaticArray<InstanceInfo, 1> instances;
-    InstanceInfo                 instance;
-
-    static_cast<InstanceIdent&>(instance) = CreateInstanceIdent("service1", "subject1", 0);
-    instances.PushBack(instance);
-
-    StaticArray<InstanceStatus, 1> statuses;
-
-    err = mSMController.RunInstances(cMainNodeID, instances, statuses);
     EXPECT_TRUE(err.Is(ErrorEnum::eNotFound)) << err.Message();
 
     err = client.Stop();

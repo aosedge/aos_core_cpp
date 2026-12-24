@@ -183,8 +183,7 @@ Error SMController::RequestLog(const aos::RequestLog& log)
  * InstanceRunnerItf implementation
  **********************************************************************************************************************/
 
-Error SMController::RunInstances(
-    const String& nodeID, const Array<aos::InstanceInfo>& instances, Array<InstanceStatus>& statuses)
+Error SMController::RunInstances(const String& nodeID, const Array<aos::InstanceInfo>& instances)
 {
     LOG_DBG() << "Run instances" << Log::Field("nodeID", nodeID.CStr());
 
@@ -193,7 +192,7 @@ Error SMController::RunInstances(
         return AOS_ERROR_WRAP(Error(ErrorEnum::eNotFound, "node not found"));
     }
 
-    if (auto err = handler->RunInstances(instances, statuses); !err.IsNone()) {
+    if (auto err = handler->RunInstances(instances); !err.IsNone()) {
         return err;
     }
 

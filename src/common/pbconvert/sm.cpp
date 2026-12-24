@@ -831,29 +831,6 @@ Error ConvertFromProto(const servicemanager::v5::RunInstancesRequest& src, Array
     return ErrorEnum::eNone;
 }
 
-void ConvertToProto(const Array<InstanceStatus>& statuses, servicemanager::v5::RunInstancesResponse& result)
-{
-    for (const auto& status : statuses) {
-        ConvertToProto(status, *result.add_instances());
-    }
-}
-
-Error ConvertFromProto(
-    const servicemanager::v5::RunInstancesResponse& src, const String& nodeID, Array<InstanceStatus>& statuses)
-{
-    for (const auto& status : src.instances()) {
-        if (auto err = statuses.EmplaceBack(); !err.IsNone()) {
-            return AOS_ERROR_WRAP(err);
-        }
-
-        if (auto err = ConvertFromProto(status, nodeID, statuses.Back()); !err.IsNone()) {
-            return err;
-        }
-    }
-
-    return ErrorEnum::eNone;
-}
-
 Error ConvertFromProto(
     const servicemanager::v5::AverageMonitoring& src, const String& nodeID, aos::monitoring::NodeMonitoringData& dst)
 {

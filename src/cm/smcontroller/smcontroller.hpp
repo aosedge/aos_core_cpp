@@ -148,11 +148,9 @@ public:
      *
      * @param nodeID Node ID.
      * @param instances desired node instances.
-     * @param[out] statuses initial instances statuses.
      * @return Error.
      */
-    Error RunInstances(
-        const String& nodeID, const Array<aos::InstanceInfo>& instances, Array<InstanceStatus>& statuses) override;
+    Error RunInstances(const String& nodeID, const Array<aos::InstanceInfo>& instances) override;
 
     //
     // MonitoringProviderItf interface methods

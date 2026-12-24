@@ -1103,23 +1103,16 @@ TEST_F(SMClientTest, ProcessRunInstancesRequest)
     // Launcher sets the node instances statuses on start.
     mNodeStatuses = statuses.get();
 
-    EXPECT_CALL(mLauncher, RunInstances(_, _))
-        .WillOnce(Invoke([](const Array<InstanceInfo>& instances, Array<InstanceStatus>& runStatuses) {
-            EXPECT_EQ(instances.Size(), 1);
-            EXPECT_EQ(instances[0].mItemID, "start-service");
+    EXPECT_CALL(mLauncher, RunInstances(_)).WillOnce(Invoke([](const Array<InstanceInfo>& instances) {
+        EXPECT_EQ(instances.Size(), 1);
+        EXPECT_EQ(instances[0].mItemID, "start-service");
 
-            InstanceStatus status;
+        return ErrorEnum::eNone;
+    }));
 
-            static_cast<InstanceIdent&>(status) = static_cast<const InstanceIdent&>(instances[0]);
-            status.mState                       = InstanceStateEnum::eActivating;
-
-            return runStatuses.PushBack(status);
-        }));
-
+    // The response carries only the error: the statuses are sent by the status handler.
     EXPECT_CALL(*server, OnRunInstancesResponse(_)).WillOnce(Invoke([](const smproto::RunInstancesResponse& response) {
-        ASSERT_EQ(response.instances_size(), 1);
-        EXPECT_EQ(response.instances(0).instance().item_id(), "start-service");
-        EXPECT_EQ(response.instances(0).state(), "activating");
+        EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eNone));
     }));
 
     EXPECT_CALL(*server, OnSMInfo(_)).Times(1);
@@ -2310,7 +2303,7 @@ TEST_F(SMClientTest, IncomingMessageErrorsKeepConnection)
     EXPECT_CALL(mNodeConfigHandler, UpdateNodeConfig(_)).Times(0);
 
     // Only the second run instances request reaches the launcher, the first one can't be converted.
-    EXPECT_CALL(mLauncher, RunInstances(_, _)).WillOnce(Return(ErrorEnum::eFailed));
+    EXPECT_CALL(mLauncher, RunInstances(_)).WillOnce(Return(ErrorEnum::eFailed));
 
     // Log requests with too long correlation ID can't be converted.
     EXPECT_CALL(mLogProvider, GetSystemLog(_)).WillOnce(Return(ErrorEnum::eFailed));
@@ -2319,7 +2312,14 @@ TEST_F(SMClientTest, IncomingMessageErrorsKeepConnection)
 
     EXPECT_CALL(mMonitoring, GetAverageMonitoringData(_)).WillOnce(Return(ErrorEnum::eFailed));
 
-    EXPECT_CALL(*server, OnRunInstancesResponse(_)).Times(0);
+    // Both run instances requests are answered with the error.
+    EXPECT_CALL(*server, OnRunInstancesResponse(_))
+        .WillOnce(Invoke([](const smproto::RunInstancesResponse& response) {
+            EXPECT_NE(response.error().aos_code(), static_cast<int>(ErrorEnum::eNone));
+        }))
+        .WillOnce(Invoke([](const smproto::RunInstancesResponse& response) {
+            EXPECT_EQ(response.error().aos_code(), static_cast<int>(ErrorEnum::eFailed));
+        }));
     EXPECT_CALL(*server, OnAverageMonitoring(_)).Times(0);
     EXPECT_CALL(*server, OnNodeConfigStatus(_)).WillOnce(Invoke([](const smproto::NodeConfigStatus& status) {
         EXPECT_EQ(status.version(), "final");
@@ -2640,7 +2640,7 @@ TEST_F(SMClientTest, ResponseWriteFailsWhenConnectionIsDropped)
     EXPECT_CALL(mJSONProvider, NodeConfigFromJSON(_, _)).WillRepeatedly(Return(ErrorEnum::eNone));
     EXPECT_CALL(mNodeConfigHandler, CheckNodeConfig(_)).WillOnce(Return(ErrorEnum::eNone));
     EXPECT_CALL(mNodeConfigHandler, UpdateNodeConfig(_)).WillOnce(Return(ErrorEnum::eNone));
-    EXPECT_CALL(mLauncher, RunInstances(_, _)).WillOnce(Invoke([&](const Array<InstanceInfo>&, Array<InstanceStatus>&) {
+    EXPECT_CALL(mLauncher, RunInstances(_)).WillOnce(Invoke([&](const Array<InstanceInfo>&) {
         dropConnection();
 
         return ErrorEnum::eNone;

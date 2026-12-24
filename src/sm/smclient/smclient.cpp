@@ -758,19 +758,22 @@ Error SMClient::ProcessRunInstancesRequest(const smproto::RunInstancesRequest& r
     LOG_DBG() << "Process run instances request" << Log::Field("numInstances", request.instances_size());
 
     auto instances = std::make_unique<InstanceInfoArray>();
-    auto statuses  = std::make_unique<InstanceStatusArray>();
 
-    if (auto err = common::pbconvert::ConvertFromProto(request, *instances); !err.IsNone()) {
-        return AOS_ERROR_WRAP(err);
+    auto err = common::pbconvert::ConvertFromProto(request, *instances);
+    if (err.IsNone()) {
+        // The launcher sets the new node instances statuses in the status handler before it returns: they are sent
+        // before the response.
+        err = mLauncher->RunInstances(*instances);
     }
 
-    if (auto err = mLauncher->RunInstances(*instances, *statuses); !err.IsNone()) {
-        return AOS_ERROR_WRAP(err);
+    if (!err.IsNone()) {
+        LOG_ERR() << "Failed to run instances" << Log::Field(err);
     }
 
     smproto::SMOutgoingMessages outgoingMsg;
 
-    common::pbconvert::ConvertToProto(*statuses, *outgoingMsg.mutable_run_instances_response());
+    outgoingMsg.mutable_run_instances_response()->mutable_error()->CopyFrom(
+        common::pbconvert::ConvertAosErrorToProto(err));
 
     std::lock_guard lock {mMutex};
 
