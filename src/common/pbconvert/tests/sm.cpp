@@ -721,38 +721,30 @@ TEST_F(PBConvertSMTest, ConvertRunInstancesRequestRoundTrip)
     EXPECT_TRUE(ConvertFromProto(request, small).Is(ErrorEnum::eNoMemory));
 }
 
-TEST_F(PBConvertSMTest, ConvertRunInstancesResponseRoundTrip)
+TEST_F(PBConvertSMTest, ConvertInstanceStatusRoundTrip)
 {
-    StaticArray<InstanceStatus, 2> statuses;
+    for (auto persistent : {false, true}) {
+        InstanceStatus status;
 
-    InstanceStatus status1;
+        status.mItemID         = persistent ? "component1" : "service1";
+        status.mType           = persistent ? UpdateItemTypeEnum::eComponent : UpdateItemTypeEnum::eService;
+        status.mVersion        = "1.0.0";
+        status.mSubjectID      = "user1";
+        status.mNodeID         = "node1";
+        status.mRuntimeID      = "runc";
+        status.mManifestDigest = "sha256:manifest";
+        status.mPersistent     = persistent;
+        status.mState          = persistent ? InstanceStateEnum::eActivating : InstanceStateEnum::eActive;
 
-    status1.mItemID         = "service1";
-    status1.mVersion        = "1.0.0";
-    status1.mSubjectID      = "user1";
-    status1.mNodeID         = "node1";
-    status1.mRuntimeID      = "runc";
-    status1.mManifestDigest = "sha256:manifest";
-    status1.mState          = InstanceStateEnum::eActive;
-    statuses.PushBack(status1);
+        servicemanager::v5::InstanceStatus protoStatus;
 
-    InstanceStatus status2 = status1;
+        ConvertToProto(status, protoStatus);
 
-    status2.mItemID     = "component1";
-    status2.mType       = UpdateItemTypeEnum::eComponent;
-    status2.mPersistent = true;
-    status2.mState      = InstanceStateEnum::eActivating;
-    statuses.PushBack(status2);
+        InstanceStatus result;
 
-    servicemanager::v5::RunInstancesResponse response;
-
-    ConvertToProto(statuses, response);
-    ASSERT_EQ(response.instances_size(), 2);
-
-    StaticArray<InstanceStatus, 2> result;
-
-    ASSERT_TRUE(ConvertFromProto(response, "node1", result).IsNone());
-    EXPECT_EQ(result, statuses);
+        ASSERT_TRUE(ConvertFromProto(protoStatus, "node1", result).IsNone());
+        EXPECT_EQ(result, status);
+    }
 }
 
 TEST_F(PBConvertSMTest, ConvertSMInfoFromProto)
@@ -1543,23 +1535,6 @@ TEST_F(PBConvertSMTest, ConvertInstanceStatusFromProtoErrors)
     status = valid;
     status.set_state("unknown-state");
     EXPECT_FALSE(ConvertFromProto(status, "node", result).IsNone());
-
-    // Response level overflow.
-    servicemanager::v5::RunInstancesResponse response;
-
-    for (int i = 0; i < 1000; ++i) {
-        *response.add_instances() = valid;
-    }
-
-    StaticArray<aos::InstanceStatus, 2> statuses;
-
-    EXPECT_FALSE(ConvertFromProto(response, "node", statuses).IsNone());
-
-    response.clear_instances();
-    *response.add_instances() = valid;
-    response.mutable_instances(0)->set_runtime_id(cTooLong);
-
-    EXPECT_FALSE(ConvertFromProto(response, "node", statuses).IsNone());
 }
 
 TEST_F(PBConvertSMTest, ConvertSMInfoFromProtoErrors)

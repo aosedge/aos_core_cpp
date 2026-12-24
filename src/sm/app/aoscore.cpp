@@ -144,8 +144,8 @@ void AosCore::Init(const std::string& configFile)
 
     // Initialize launcher
 
-    err = mLauncher.Init(mAllocator, *runtimes, mImageManager, mImageManager, mSMClient, mDatabase, mOCISpec,
-        mImageManager, mSMClient, mNetworkManager, mInstanceIDProvider, mResourceManager);
+    err = mLauncher.Init(mAllocator, *runtimes, mImageManager, mImageManager, mStatusHandler, mIAMClient, mDatabase,
+        mOCISpec, mImageManager, mSMClient, mNetworkManager, mInstanceIDProvider, mResourceManager);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize launcher");
 
     // Initialize node config handler
@@ -167,9 +167,14 @@ void AosCore::Init(const std::string& configFile)
     // Initialize SM client
 
     err = mSMClient.Init(mConfig.mSMClientConfig, nodeInfo->mNodeID.CStr(), mTLSCredentials, mIAMClient, mLauncher,
-        mResourceManager, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mLauncher, mJSONProvider,
+        mResourceManager, mNodeConfigHandler, mLauncher, mLogProvider, mMonitoring, mStatusHandler, mJSONProvider,
         mNetworkManager);
     AOS_ERROR_CHECK_AND_THROW(err, "can't initialize SM client");
+
+    // Initialize status handler
+
+    err = mStatusHandler.Init(mAllocator, mIAMClient, mSMClient, mSMClient);
+    AOS_ERROR_CHECK_AND_THROW(err, "can't initialize status handler");
 
     // Initialize journalalerts
 
@@ -239,6 +244,17 @@ void AosCore::Start()
     mCleanupManager.AddCleanup([this]() {
         if (auto err = mJournalAlerts.Stop(); !err.IsNone()) {
             LOG_ERR() << "Can't stop journalalerts: err=" << err;
+        }
+    });
+
+    // Status handler subscribes to SM client connection: it should be started before SM client to not miss the first
+    // OnConnect.
+    err = mStatusHandler.Start();
+    AOS_ERROR_CHECK_AND_THROW(err, "can't start status handler");
+
+    mCleanupManager.AddCleanup([this]() {
+        if (auto err = mStatusHandler.Stop(); !err.IsNone()) {
+            LOG_ERR() << "Can't stop status handler" << Log::Field(err);
         }
     });
 

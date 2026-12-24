@@ -29,9 +29,10 @@ namespace aos::cm::smcontroller {
 Error SMController::Init(const Config& config, cloudconnection::CloudConnectionItf& cloudConnection,
     iamclient::CertProviderItf& certProvider, crypto::CertLoaderItf& certLoader,
     crypto::x509::ProviderItf& cryptoProvider, common::imagemanager::BlobInfoProviderItf& blobInfoProvider,
-    alerts::ReceiverItf& alertsReceiver, SenderItf& logSender, launcher::SenderItf& envVarsStatusSender,
+    alerts::ReceiverItf& alertsReceiver, smcontroller::SenderItf& logSender, launcher::SenderItf& envVarsStatusSender,
     monitoring::ReceiverItf& monitoringReceiver, launcher::InstanceStatusReceiverItf& instanceStatusReceiver,
-    nodeinfoprovider::SMInfoReceiverItf& smInfoReceiver, aos::networkmanager::NetworkProviderItf& networkProvider,
+    aos::statushandler::HandlerItf& statusHandler, nodeinfoprovider::SMInfoReceiverItf& smInfoReceiver,
+    aos::networkmanager::NetworkProviderItf&           networkProvider,
     cm::networkmanager::UpdateSubscriptionListenerItf& updateSubscriptionListener, bool insecureConn)
 {
     LOG_DBG() << "Init SM controller";
@@ -47,6 +48,7 @@ Error SMController::Init(const Config& config, cloudconnection::CloudConnectionI
     mEnvVarsStatusSender        = &envVarsStatusSender;
     mMonitoringReceiver         = &monitoringReceiver;
     mInstanceStatusReceiver     = &instanceStatusReceiver;
+    mStatusHandler              = &statusHandler;
     mSMInfoReceiver             = &smInfoReceiver;
     mNetworkProvider            = &networkProvider;
     mUpdateSubscriptionListener = &updateSubscriptionListener;
@@ -181,8 +183,7 @@ Error SMController::RequestLog(const aos::RequestLog& log)
  * InstanceRunnerItf implementation
  **********************************************************************************************************************/
 
-Error SMController::RunInstances(
-    const String& nodeID, const Array<aos::InstanceInfo>& instances, Array<InstanceStatus>& statuses)
+Error SMController::RunInstances(const String& nodeID, const Array<aos::InstanceInfo>& instances)
 {
     LOG_DBG() << "Run instances" << Log::Field("nodeID", nodeID.CStr());
 
@@ -191,7 +192,7 @@ Error SMController::RunInstances(
         return AOS_ERROR_WRAP(Error(ErrorEnum::eNotFound, "node not found"));
     }
 
-    if (auto err = handler->RunInstances(instances, statuses); !err.IsNone()) {
+    if (auto err = handler->RunInstances(instances); !err.IsNone()) {
         return err;
     }
 
@@ -216,6 +217,31 @@ Error SMController::GetAverageMonitoring(const String& nodeID, aos::monitoring::
     }
 
     return ErrorEnum::eNone;
+}
+
+/***********************************************************************************************************************
+ * cm::statushandler::SenderItf implementation
+ **********************************************************************************************************************/
+
+Error SMController::SendInstanceStatus(const String& targetNodeID, const InstanceStatus& status)
+{
+    auto handler = FindLastNodeHandler(targetNodeID);
+    if (!handler) {
+        return AOS_ERROR_WRAP(Error(ErrorEnum::eNotFound, "node not found"));
+    }
+
+    return handler->SendInstanceStatus(status);
+}
+
+Error SMController::SendNodeInstancesStatuses(
+    const String& targetNodeID, const String& nodeID, const Array<InstanceStatus>& statuses)
+{
+    auto handler = FindLastNodeHandler(targetNodeID);
+    if (!handler) {
+        return AOS_ERROR_WRAP(Error(ErrorEnum::eNotFound, "node not found"));
+    }
+
+    return handler->SendNodeInstancesStatuses(nodeID, statuses);
 }
 
 /***********************************************************************************************************************
@@ -254,7 +280,7 @@ grpc::Status SMController::RegisterSM(grpc::ServerContext*                      
     LOG_INF() << "SM registration request received";
 
     auto handler = std::make_shared<SMHandler>(context, stream, *mAlertsReceiver, *mLogSender, *mEnvVarsStatusSender,
-        *mMonitoringReceiver, *mInstanceStatusReceiver, *mSMInfoReceiver,
+        *mMonitoringReceiver, *mInstanceStatusReceiver, *mStatusHandler, *mSMInfoReceiver,
         static_cast<NodeConnectionStatusListenerItf&>(*this));
 
     {
@@ -434,6 +460,18 @@ SMHandler* SMController::FindNode(const String& nodeID)
         [&nodeID](const std::shared_ptr<SMHandler>& handler) { return handler->GetNodeID() == nodeID; });
 
     return (it != mSMHandlers.end()) ? it->get() : nullptr;
+}
+
+std::shared_ptr<SMHandler> SMController::FindLastNodeHandler(const String& nodeID)
+{
+    std::lock_guard lock {mMutex};
+
+    // The handler is returned as a shared pointer to write to its stream without the lock. If the node is reconnected
+    // and its old connection is not closed yet, the last handler is the handler of the new connection.
+    auto it = std::find_if(mSMHandlers.rbegin(), mSMHandlers.rend(),
+        [&nodeID](const std::shared_ptr<SMHandler>& handler) { return handler->GetNodeID() == nodeID; });
+
+    return (it != mSMHandlers.rend()) ? *it : nullptr;
 }
 
 Error SMController::CreateServerCredentials()

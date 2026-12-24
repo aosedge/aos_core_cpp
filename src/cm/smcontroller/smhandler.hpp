@@ -23,6 +23,7 @@
 #include <core/cm/monitoring/itf/receiver.hpp>
 #include <core/cm/nodeinfoprovider/itf/sminforeceiver.hpp>
 #include <core/cm/smcontroller/itf/sender.hpp>
+#include <core/common/statushandler/itf/statushandler.hpp>
 #include <core/common/types/envvars.hpp>
 #include <core/common/types/instance.hpp>
 #include <core/common/types/log.hpp>
@@ -78,6 +79,7 @@ public:
      * @param envVarsStatusSender environment variables status sender.
      * @param monitoringReceiver monitoring receiver.
      * @param instanceStatusReceiver instance status receiver.
+     * @param statusHandler instances status handler.
      * @param smInfoReceiver SM info receiver.
      */
     SMHandler(grpc::ServerContext* context,
@@ -85,7 +87,8 @@ public:
                              stream,
         alerts::ReceiverItf& alertsReceiver, SenderItf& logSender, launcher::SenderItf& envVarsStatusSender,
         monitoring::ReceiverItf& monitoringReceiver, launcher::InstanceStatusReceiverItf& instanceStatusReceiver,
-        nodeinfoprovider::SMInfoReceiverItf& smInfoReceiver, NodeConnectionStatusListenerItf& connStatusListener);
+        aos::statushandler::HandlerItf& statusHandler, nodeinfoprovider::SMInfoReceiverItf& smInfoReceiver,
+        NodeConnectionStatusListenerItf& connStatusListener);
 
     /**
      * Starts handling the node communication.
@@ -142,13 +145,14 @@ public:
     Error RequestLog(const aos::RequestLog& log);
 
     /**
-     * Runs the desired set of instances on the node and waits for the initial instances statuses.
+     * Runs the desired set of instances on the node and waits for the node to accept them.
+     *
+     * The node sends its new instances statuses before the response.
      *
      * @param instances desired instances.
-     * @param[out] statuses initial instances statuses.
      * @return Error code.
      */
-    Error RunInstances(const Array<aos::InstanceInfo>& instances, Array<InstanceStatus>& statuses);
+    Error RunInstances(const Array<aos::InstanceInfo>& instances);
 
     /**
      * Gets average monitoring data.
@@ -157,6 +161,23 @@ public:
      * @return Error code.
      */
     Error GetAverageMonitoring(aos::monitoring::NodeMonitoringData& monitoring);
+
+    /**
+     * Sends instances statuses of the specified node.
+     *
+     * @param nodeID node ID the statuses belong to, empty for the list of unassigned instances.
+     * @param statuses instances statuses.
+     * @return Error.
+     */
+    Error SendNodeInstancesStatuses(const String& nodeID, const Array<InstanceStatus>& statuses);
+
+    /**
+     * Sends instance status.
+     *
+     * @param status instance status.
+     * @return Error.
+     */
+    Error SendInstanceStatus(const InstanceStatus& status);
 
     /**
      * Handles cloud connected event.
@@ -184,7 +205,7 @@ private:
     void ProcessMessages();
 
     Error ProcessSMInfo(const servicemanager::v5::SMInfo& smInfo);
-    Error ProcessUpdateInstancesStatus(const servicemanager::v5::UpdateInstancesStatus& status);
+    Error ProcessInstanceStatus(const servicemanager::v5::InstanceStatus& status);
     Error ProcessNodeInstancesStatus(const servicemanager::v5::NodeInstancesStatus& status);
     Error ProcessLogData(const servicemanager::v5::LogData& logData);
     Error ProcessInstantMonitoring(const servicemanager::v5::InstantMonitoring& monitoring);
@@ -201,6 +222,7 @@ private:
     launcher::SenderItf*                 mEnvVarsStatusSender {};
     monitoring::ReceiverItf*             mMonitoringReceiver {};
     launcher::InstanceStatusReceiverItf* mInstanceStatusReceiver {};
+    aos::statushandler::HandlerItf*      mStatusHandler {};
     nodeinfoprovider::SMInfoReceiverItf* mSMInfoReceiver {};
     NodeConnectionStatusListenerItf*     mConnStatusListener {};
 
